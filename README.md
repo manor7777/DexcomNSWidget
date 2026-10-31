@@ -4,6 +4,12 @@ A small, always-on-top Windows widget that shows your latest glucose reading fro
 
 This is the Rust rewrite of the original VB.NET *DexcomNightscoutMonitor*. It reads the same settings file, so an existing configuration is picked up as-is.
 
+## Screenshots
+
+| Collapsed | Expanded |
+| --- | --- |
+| ![Collapsed widget](screenshots/widget.png) | ![Expanded widget](screenshots/widget-expanded.png) |
+
 ## Features
 
 ### Glucose data
