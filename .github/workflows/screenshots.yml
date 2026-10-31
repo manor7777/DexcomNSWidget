@@ -19,14 +19,8 @@ jobs:
       - name: Build
         run: cargo build
 
-      - name: Capture screenshots
+      - name: Capture settings screenshot
         shell: pwsh
-        env:
-          DEXCOM_USERNAME: ${{ secrets.DEXCOM_USERNAME }}
-          DEXCOM_PASSWORD: ${{ secrets.DEXCOM_PASSWORD }}
-          DEXCOM_SERVER: ${{ secrets.DEXCOM_SERVER || 'EU' }}
-          NIGHTSCOUT_URL: ${{ secrets.NIGHTSCOUT_URL }}
-          NIGHTSCOUT_TOKEN: ${{ secrets.NIGHTSCOUT_TOKEN }}
         run: |
           Add-Type -AssemblyName System.Security
           Add-Type -AssemblyName System.Drawing
@@ -109,45 +103,32 @@ jobs:
           $WM_APP_DEBUG_COMMAND = 0x8009   # WM_APP + 9, debug-only menu-command hook in src/window.rs
           $ID_SETTINGS = [IntPtr]5         # ID_SETTINGS in src/window.rs
 
-          $modes = @(
-            @{ Name = 'widget';          Expanded = $false; OpenSettings = $false },
-            @{ Name = 'widget-expanded'; Expanded = $true;  OpenSettings = $false },
-            @{ Name = 'settings';        Expanded = $false; OpenSettings = $true }
-          )
-
-          foreach ($mode in $modes) {
-            $settings = [ordered]@{
-              DexcomUsername           = $env:DEXCOM_USERNAME
-              DexcomServer             = $env:DEXCOM_SERVER
-              NightscoutUrl            = $env:NIGHTSCOUT_URL
-              EncryptedDexcomPassword  = Protect-Value $env:DEXCOM_PASSWORD
-              EncryptedNightscoutToken = Protect-Value $env:NIGHTSCOUT_TOKEN
-              GlucoseUnit              = 'mmol/L'
-              IsExpanded               = $mode.Expanded
-            }
-            $settings | ConvertTo-Json | Set-Content -Path $settingsPath -Encoding utf8
-
-            $proc = Start-Process -FilePath 'target\debug\dexns-viewer.exe' -PassThru
-            # Give the first Dexcom / Nightscout refresh time to land before capturing.
-            Start-Sleep -Seconds 45
-
-            $main = [WinCapture]::Find([uint32]$proc.Id, $null)
-            if ($main -eq [IntPtr]::Zero) { throw "No widget window found for $($mode.Name)" }
-
-            if ($mode.OpenSettings) {
-              [WinCapture]::PostMessage($main, $WM_APP_DEBUG_COMMAND, $ID_SETTINGS, [IntPtr]::Zero) | Out-Null
-              Start-Sleep -Seconds 5
-              $target = [WinCapture]::Find([uint32]$proc.Id, 'Settings')
-              if ($target -eq [IntPtr]::Zero) { throw 'Settings window did not open' }
-            } else {
-              $target = $main
-            }
-
-            Save-WindowShot $target (Join-Path $outDir "$($mode.Name).png")
-
-            Stop-Process -Id $proc.Id -Force
-            Start-Sleep -Seconds 2
+          # Placeholder values only: the settings window is filled in, but no real account is used
+          # and no live data is fetched.
+          $demo = [ordered]@{
+            DexcomUsername           = 'demo.user@example.com'
+            DexcomServer             = 'EU'
+            NightscoutUrl            = 'https://demo-site.example.com'
+            EncryptedDexcomPassword  = Protect-Value 'demo-password'
+            EncryptedNightscoutToken = Protect-Value 'demo-token'
+            GlucoseUnit              = 'mmol/L'
+            IsExpanded               = $false
           }
+          $demo | ConvertTo-Json | Set-Content -Path $settingsPath -Encoding utf8
+
+          $proc = Start-Process -FilePath 'target\debug\dexns-viewer.exe' -PassThru
+          Start-Sleep -Seconds 10
+
+          $main = [WinCapture]::Find([uint32]$proc.Id, $null)
+          if ($main -eq [IntPtr]::Zero) { throw 'No widget window found' }
+          [WinCapture]::PostMessage($main, $WM_APP_DEBUG_COMMAND, $ID_SETTINGS, [IntPtr]::Zero) | Out-Null
+          Start-Sleep -Seconds 5
+
+          $target = [WinCapture]::Find([uint32]$proc.Id, 'Settings')
+          if ($target -eq [IntPtr]::Zero) { throw 'Settings window did not open' }
+          Save-WindowShot $target (Join-Path $outDir 'settings.png')
+
+          Stop-Process -Id $proc.Id -Force
 
           Get-ChildItem screenshots | Format-Table Name, Length
 
