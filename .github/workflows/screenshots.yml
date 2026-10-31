@@ -121,7 +121,13 @@ jobs:
           Start-Sleep -Seconds 45
 
           $main = [WinCapture]::Find([uint32]$proc.Id, $null)
-          if ($main -eq [IntPtr]::Zero) { throw 'No widget window found' }
+          if ($main -eq [IntPtr]::Zero) {
+            Write-Host "Process exited: $($proc.HasExited) exit code: $(if ($proc.HasExited) { $proc.ExitCode })"
+            Get-Process -Name dexns-viewer -ErrorAction SilentlyContinue | Format-Table Id, MainWindowTitle, Responding
+            $log = Join-Path $dataDir 'error.log'
+            if (Test-Path $log) { Get-Content $log -Raw } else { 'no error.log' }
+            throw 'No widget window found'
+          }
           [WinCapture]::PostMessage($main, $WM_APP_DEBUG_COMMAND, $ID_SETTINGS, [IntPtr]::Zero) | Out-Null
           Start-Sleep -Seconds 5
 
