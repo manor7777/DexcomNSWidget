@@ -122,8 +122,13 @@ jobs:
 
           $main = [WinCapture]::Find([uint32]$proc.Id, $null)
           if ($main -eq [IntPtr]::Zero) {
-            Write-Host "Process exited: $($proc.HasExited) exit code: $(if ($proc.HasExited) { $proc.ExitCode })"
-            Get-Process -Name dexns-viewer -ErrorAction SilentlyContinue | Format-Table Id, MainWindowTitle, Responding
+            # Fall back to the process's own main window handle (the widget is the only one with a title).
+            $proc.Refresh()
+            $main = $proc.MainWindowHandle
+            Write-Host "Fallback MainWindowHandle: $main title: '$($proc.MainWindowTitle)'"
+          }
+          if ($main -eq [IntPtr]::Zero) {
+            Write-Host "Process exited: $($proc.HasExited)"
             $log = Join-Path $dataDir 'error.log'
             if (Test-Path $log) { Get-Content $log -Raw } else { 'no error.log' }
             throw 'No widget window found'
