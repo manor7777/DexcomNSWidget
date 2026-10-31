@@ -117,7 +117,8 @@ jobs:
           $demo | ConvertTo-Json | Set-Content -Path $settingsPath -Encoding utf8
 
           $proc = Start-Process -FilePath 'target\debug\dexns-viewer.exe' -PassThru
-          Start-Sleep -Seconds 10
+          # The widget window only appears once the app has finished starting up; the earlier runs waited 45s.
+          Start-Sleep -Seconds 45
 
           $main = [WinCapture]::Find([uint32]$proc.Id, $null)
           if ($main -eq [IntPtr]::Zero) { throw 'No widget window found' }
