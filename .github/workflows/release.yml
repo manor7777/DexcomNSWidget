@@ -1,0 +1,79 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute next version
+        id: version
+        shell: bash
+        run: |
+          # Bump based on commit messages since the last tag:
+          #   "BREAKING CHANGE" or "type!:"  -> major
+          #   "feat..."                      -> minor
+          #   anything else                  -> patch
+          last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)
+          if [ -z "$last" ]; then
+            next="1.0.0"
+            first=true
+          else
+            first=false
+            range="$last..HEAD"
+            log=$(git log --format=%B%n--END-- "$range")
+            IFS=. read -r major minor patch <<< "${last#v}"
+            if echo "$log" | grep -qE 'BREAKING CHANGE|^[a-z]+(\([^)]*\))?!:'; then
+              major=$((major+1)); minor=0; patch=0
+            elif echo "$log" | grep -qiE '^feat(\([^)]*\))?:'; then
+              minor=$((minor+1)); patch=0
+            else
+              patch=$((patch+1))
+            fi
+            next="$major.$minor.$patch"
+          fi
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+          echo "first=$first" >> "$GITHUB_OUTPUT"
+          echo "Next version: $next (previous: ${last:-none})"
+
+      - name: Set crate version
+        shell: bash
+        run: sed -i -E '0,/^version = ".*"/s//version = "${{ steps.version.outputs.version }}"/' Cargo.toml
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Stage exe
+        shell: bash
+        run: cp target/release/dexns-viewer.exe DexNSViewer.exe
+
+      - name: Create release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v${{ steps.version.outputs.version }}"
+          if [ "${{ steps.version.outputs.first }}" = "true" ]; then
+            gh release create "$tag" DexNSViewer.exe \
+              --target "$GITHUB_SHA" --title "$tag" \
+              --notes-file README.md
+          else
+            gh release create "$tag" DexNSViewer.exe \
+              --target "$GITHUB_SHA" --title "$tag" --generate-notes
+          fi
