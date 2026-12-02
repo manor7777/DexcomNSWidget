@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Dexcom / Nightscout Viewer
+GenericName=Glucose Widget
+Comment=Always-on-top glucose widget for Dexcom Share and Nightscout
+Exec=dexns-viewer
+Icon=dexns-viewer
+Terminal=false
+Categories=Utility;HealthAndFitness;
+Keywords=glucose;dexcom;nightscout;diabetes;cgm;
+StartupNotify=false

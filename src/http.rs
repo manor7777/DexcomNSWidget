@@ -1,4 +1,5 @@
-//! Tiny blocking HTTP layer shared by the Dexcom and Nightscout clients (Schannel TLS, never follows redirects).
+//! Tiny blocking HTTP layer shared by the Dexcom and Nightscout clients (Schannel TLS on Windows, rustls with
+//! the system trust store on Linux; never follows redirects).
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -13,6 +14,11 @@ pub struct HttpResult {
     pub body: String,
 }
 
+#[cfg(windows)]
+const TLS_PROVIDER: TlsProvider = TlsProvider::NativeTls;
+#[cfg(unix)]
+const TLS_PROVIDER: TlsProvider = TlsProvider::Rustls;
+
 fn agent() -> &'static Agent {
     static AGENT: OnceLock<Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
@@ -23,7 +29,7 @@ fn agent() -> &'static Agent {
             .max_redirects_will_error(false)
             .http_status_as_error(false)
             .tls_config(
-                TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build(),
+                TlsConfig::builder().provider(TLS_PROVIDER).root_certs(RootCerts::PlatformVerifier).build(),
             )
             .build()
             .into()

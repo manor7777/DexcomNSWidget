@@ -29,7 +29,10 @@ thread_local! {
 pub fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|c| {
         let mut g = c.try_borrow_mut().ok()?;
-        Some(f(g.as_mut()?))
+        let a = g.as_mut()?;
+        let r = f(a);
+        a.sync(); // apply the repaint / relayout the monitor asked for
+        Some(r)
     })
 }
 

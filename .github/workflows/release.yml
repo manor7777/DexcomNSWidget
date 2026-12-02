@@ -11,8 +11,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: windows-latest
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      first: ${{ steps.version.outputs.first }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,9 +51,15 @@ jobs:
           echo "first=$first" >> "$GITHUB_OUTPUT"
           echo "Next version: $next (previous: ${last:-none})"
 
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
       - name: Set crate version
         shell: bash
-        run: sed -i -E '0,/^version = ".*"/s//version = "${{ steps.version.outputs.version }}"/' Cargo.toml
+        run: sed -i -E '0,/^version = ".*"/s//version = "${{ needs.version.outputs.version }}"/' Cargo.toml
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -63,17 +72,74 @@ jobs:
         shell: bash
         run: cp target/release/dexns-viewer.exe DexNSViewer.exe
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: DexNSViewer.exe
+          if-no-files-found: error
+
+  linux:
+    needs: version
+    # Oldest supported runner, so the .deb installs on Ubuntu 22.04 and newer.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set crate version
+        run: sed -i -E '0,/^version = ".*"/s//version = "${{ needs.version.outputs.version }}"/' Cargo.toml
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libdbus-1-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb
+
+      - name: Test
+        run: cargo test --release
+
+      - name: Build .deb
+        run: cargo deb
+
+      - name: Stage deb
+        run: cp target/debian/dexns-viewer_*.deb .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dexns-viewer_*.deb
+          if-no-files-found: error
+
+  release:
+    needs: [version, windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
       - name: Create release
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="v${{ steps.version.outputs.version }}"
-          if [ "${{ steps.version.outputs.first }}" = "true" ]; then
-            gh release create "$tag" DexNSViewer.exe \
+          tag="v${{ needs.version.outputs.version }}"
+          ls -l dist
+          if [ "${{ needs.version.outputs.first }}" = "true" ]; then
+            gh release create "$tag" dist/* \
               --target "$GITHUB_SHA" --title "$tag" \
               --notes-file README.md
           else
-            gh release create "$tag" DexNSViewer.exe \
+            gh release create "$tag" dist/* \
               --target "$GITHUB_SHA" --title "$tag" --generate-notes
           fi

@@ -1,29 +1,48 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(windows)]
 mod app;
+#[cfg_attr(windows, path = "audio.rs")]
+#[cfg_attr(unix, path = "audio_linux.rs")]
 mod audio;
+#[cfg(windows)]
 mod autostart;
 mod dexcom;
+#[cfg(windows)]
 mod gfx;
 mod http;
+#[cfg(unix)]
+mod linux;
+mod monitor;
 mod nightscout;
+#[cfg(windows)]
 mod render;
 mod settings;
+#[cfg(windows)]
 mod settings_ui;
+#[cfg(windows)]
 mod window;
 
+#[cfg(windows)]
 use settings::AppSettings;
 use std::io::Write;
+#[cfg(windows)]
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+#[cfg(windows)]
 use windows::Win32::System::Threading::CreateMutexW;
+#[cfg(windows)]
 use windows::Win32::UI::Controls::{ICC_STANDARD_CLASSES, ICC_UPDOWN_CLASS, INITCOMMONCONTROLSEX, InitCommonControlsEx};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::*;
+#[cfg(windows)]
 use windows::core::{PCWSTR, w};
 
+#[cfg(windows)]
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(windows)]
 pub fn message_box(owner: Option<windows::Win32::Foundation::HWND>, text: &str, title: &str, style: MESSAGEBOX_STYLE) {
     let (t, c) = (wide(text), wide(title));
     unsafe {
@@ -45,6 +64,15 @@ pub fn log_line(text: &str) {
     })();
 }
 
+#[cfg(unix)]
+fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        log_line(&format!("panic: {info}\n{}", std::backtrace::Backtrace::force_capture()));
+    }));
+    linux::run();
+}
+
+#[cfg(windows)]
 fn main() {
     std::panic::set_hook(Box::new(|info| {
         log_line(&format!("panic: {info}\n{}", std::backtrace::Backtrace::force_capture()));
@@ -74,6 +102,7 @@ fn main() {
     }
 }
 
+#[cfg(windows)]
 fn run() {
     unsafe {
         let icc = INITCOMMONCONTROLSEX {

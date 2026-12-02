@@ -1,6 +1,6 @@
 # Dexcom / Nightscout Desktop Widget
 
-A small, always-on-top Windows widget that shows your latest glucose reading from **Dexcom Share** or a **Nightscout** site, with trend arrows, alarms, and optional pump data. Written in Rust, a native Win32 + Direct2D app with no runtime dependencies.
+A small, always-on-top widget for Windows and Ubuntu/Linux that shows your latest glucose reading from **Dexcom Share** or a **Nightscout** site, with trend arrows, alarms, and optional pump data. Written in Rust: a native Win32 + Direct2D app on Windows (no runtime dependencies) and a GTK 3 app on Linux. The glucose, alarm and Nightscout/Dexcom logic is shared.
 
 This is the Rust rewrite of the original VB.NET *DexcomNightscoutMonitor*. It reads the same settings file, so an existing configuration is picked up as-is.
 
@@ -9,6 +9,29 @@ This is the Rust rewrite of the original VB.NET *DexcomNightscoutMonitor*. It re
 | Collapsed | Expanded |
 | --- | --- |
 | ![Collapsed widget](screenshots/widget.png) | ![Expanded widget](screenshots/widget-expanded.png) |
+
+## Install
+
+- **Windows:** download `DexNSViewer.exe` from the latest release and run it.
+- **Ubuntu / Debian:** download `dexns-viewer_<version>-1_amd64.deb` from the latest release and install it:
+
+  ```bash
+  sudo apt install ./dexns-viewer_*_amd64.deb
+  ```
+
+  Then start **Dexcom / Nightscout Viewer** from the app menu.
+
+| Linux screenshot | Expanded |
+| --- | --- |
+| ![Linux widget](screenshots/widget-linux.png) | ![Linux widget expanded](screenshots/widget-linux-expanded.png) |
+
+### Linux notes
+
+- Settings are stored in `~/.config/DexNSViewer/settings.json` (mode 0600). Credentials go in the desktop keyring (GNOME Keyring / KWallet via the Secret Service); if none is available they are kept in that private file instead.
+- The widget runs through XWayland on Wayland sessions, because plain Wayland apps cannot stay on top of other windows or remember their position. Set `GDK_BACKEND=wayland` to override (always-on-top and position memory then stop working).
+- The tray icon is a StatusNotifier item, shown by the desktop's AppIndicator support (enabled by default on Ubuntu's GNOME). Without a host, use the widget's right-click menu.
+- Alarm sounds (WAV/MP3/OGG) are played with whichever of `paplay`, `pw-play`, `ffplay`, `mpv` or `gst-play-1.0` is installed. The built-in alarm uses the freedesktop sound theme.
+- "Start at login" writes `~/.config/autostart/dexns-viewer.desktop`. Existing Windows settings are not imported.
 
 ## Features
 
@@ -36,7 +59,7 @@ This is the Rust rewrite of the original VB.NET *DexcomNightscoutMonitor*. It re
 - Remembers its position. **Reset Window Position** brings it back if it ends up off-screen.
 - Interface scale setting.
 - Glucose in **mmol/L** or **mg/dL**. The unit is applied everywhere in the widget.
-- Animated **Classy RGB Glow** behind the readings (Windows only).
+- Animated **Classy RGB Glow** behind the readings.
 - **Magnifier Lens** that zooms the text under the cursor.
 - DWM (acrylic) styling where Windows supports it.
 
@@ -49,9 +72,9 @@ This is the Rust rewrite of the original VB.NET *DexcomNightscoutMonitor*. It re
 
 ## Requirements
 
-- Windows 10 or Windows 11 (x64).
+- Windows 10 or Windows 11 (x64), or Ubuntu 22.04+ (x64) with a GTK 3 desktop.
 - A Dexcom Share account, a Nightscout site, or both.
-- To build from source: a recent Rust toolchain with the `x86_64-pc-windows-msvc` target.
+- To build from source: a recent Rust toolchain. On Windows the `x86_64-pc-windows-msvc` target; on Linux `libgtk-3-dev` and `pkg-config`.
 
 ## Building
 
@@ -59,7 +82,9 @@ This is the Rust rewrite of the original VB.NET *DexcomNightscoutMonitor*. It re
 cargo build --release
 ```
 
-The executable is written to `target\release\dexns-viewer.exe`. The release profile uses LTO and a statically linked CRT, so the exe runs without the Visual C++ redistributable.
+On Linux, `cargo build --release` builds the GTK app, and `cargo install cargo-deb && cargo deb` builds the `.deb` into `target/debian/`. `dexns-viewer --screenshot out.png [--expanded]` renders the widget to a PNG without opening a window.
+
+On Windows the executable is written to `target\release\dexns-viewer.exe`. The release profile uses LTO and a statically linked CRT, so the exe runs without the Visual C++ redistributable.
 
 ## Settings and data
 
@@ -75,6 +100,9 @@ Credentials are encrypted with DPAPI and cannot be read by another Windows user 
 
 | File | Purpose |
 | --- | --- |
+| `src/monitor.rs` | Platform-neutral state: fetching, alarms, stale-signal detection, display text |
+| `src/linux/` | Linux front end: GTK window, Cairo/Pango drawing, tray icon, settings dialog, autostart |
+| `src/audio_linux.rs` | Linux alarm playback through command-line players |
 | `src/main.rs` | Entry point, single-instance check, shared helpers, error logging |
 | `src/app.rs` | Application state and main update loop |
 | `src/window.rs` | Main window procedure, tray icon, context menu |
