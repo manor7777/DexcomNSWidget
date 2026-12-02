@@ -25,6 +25,17 @@ This is the Rust rewrite of the original VB.NET *DexcomNightscoutMonitor*. It re
 | --- | --- |
 | ![Linux widget](screenshots/widget-linux.png) | ![Linux widget expanded](screenshots/widget-linux-expanded.png) |
 
+- **Android:** download `DexNSViewer.apk` from the latest release, allow installing from your browser/files app, then long-press the home screen, pick **Widgets → Dexcom / NS Viewer** and enter your Dexcom and/or Nightscout details. Android 8.0 or newer.
+
+### Android widget
+
+- Resizable (default 4x2): the text scales to the space, and a short widget drops the name and the IOB/COB rows.
+- Updates every minute with an inexact alarm that never wakes the phone, and only talks to Dexcom/Nightscout when a new reading can exist (every ~5 minutes), so it is easy on the battery.
+- Tap the widget to refresh now (or to set it up the first time). Long-press it to change settings.
+- Passwords and tokens are encrypted with a key held in the Android Keystore.
+- Unlike the desktop apps it has no alarms or sounds; it is a display only.
+- Build: `cd android && gradle assembleRelease` (JDK 17, Android SDK). Without the CI signing key the APK is signed with the debug key.
+
 ### Linux notes
 
 - Settings are stored in `~/.config/DexNSViewer/settings.json` (mode 0600). Credentials go in the desktop keyring (GNOME Keyring / KWallet via the Secret Service); if none is available they are kept in that private file instead.
@@ -103,6 +114,7 @@ Credentials are encrypted with DPAPI and cannot be read by another Windows user 
 | `src/monitor.rs` | Platform-neutral state: fetching, alarms, stale-signal detection, display text |
 | `src/linux/` | Linux front end: GTK window, Cairo/Pango drawing, tray icon, settings dialog, autostart |
 | `src/audio_linux.rs` | Linux alarm playback through command-line players |
+| `android/` | Android widget (Kotlin): Dexcom/Nightscout clients, widget provider, settings screen |
 | `src/main.rs` | Entry point, single-instance check, shared helpers, error logging |
 | `src/app.rs` | Application state and main update loop |
 | `src/window.rs` | Main window procedure, tray icon, context menu |
