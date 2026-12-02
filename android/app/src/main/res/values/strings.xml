@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dexcom / NS Viewer</string>
+    <string name="widget_label">Glucose</string>
+    <string name="widget_desc">Latest glucose from Dexcom Share or Nightscout, updated every minute.</string>
+</resources>

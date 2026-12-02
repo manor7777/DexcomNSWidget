@@ -16,6 +16,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       first: ${{ steps.version.outputs.first }}
+      code: ${{ steps.version.outputs.code }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,6 +50,9 @@ jobs:
           fi
           echo "version=$next" >> "$GITHUB_OUTPUT"
           echo "first=$first" >> "$GITHUB_OUTPUT"
+          # Android needs an ever-increasing integer: major*10000 + minor*100 + patch.
+          IFS=. read -r a b c <<< "$next"
+          echo "code=$((a*10000 + b*100 + c))" >> "$GITHUB_OUTPUT"
           echo "Next version: $next (previous: ${last:-none})"
 
   windows:
@@ -116,8 +120,16 @@ jobs:
           path: dexns-viewer_*.deb
           if-no-files-found: error
 
+  android:
+    needs: version
+    uses: ./.github/workflows/android.yml
+    secrets: inherit
+    with:
+      version: ${{ needs.version.outputs.version }}
+      version_code: ${{ needs.version.outputs.code }}
+
   release:
-    needs: [version, windows, linux]
+    needs: [version, windows, linux, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
