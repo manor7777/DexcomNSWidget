@@ -15,8 +15,16 @@ object Refresher {
     @Synchronized
     fun refresh(ctx: Context, force: Boolean) {
         val s = Settings(ctx)
-        val st = State(ctx)
         if (!s.configured) return
+        val st = State(ctx)
+        try {
+            refresh(s, st, force)
+        } finally {
+            st.save()
+        }
+    }
+
+    private fun refresh(s: Settings, st: State, force: Boolean) {
         val now = System.currentTimeMillis()
 
         if (s.dexConfigured) {
@@ -43,6 +51,10 @@ object Refresher {
                     st.nsLastSuccess = now
                     st.iob = r.iob ?: Double.NaN
                     st.cob = r.cob ?: Double.NaN
+                    st.reservoir = r.reservoir ?: Double.NaN
+                    st.pumpBattery = r.pumpBattery ?: -1
+                    st.sensorAgeH = r.sensorAgeH ?: Double.NaN
+                    st.eventual = r.eventual ?: Double.NaN
                     if (needGlucose) {
                         if (r.mgdl != null) applyReading(st, r.mgdl, r.arrow, r.delta, r.time, now)
                         else failure(st, "No Nightscout glucose data", false)
@@ -52,6 +64,10 @@ object Refresher {
                     if (now - st.nsLastSuccess > NS_DATA_MAX_AGE_MS) {
                         st.iob = Double.NaN
                         st.cob = Double.NaN
+                        st.reservoir = Double.NaN
+                        st.pumpBattery = -1
+                        st.sensorAgeH = Double.NaN
+                        st.eventual = Double.NaN
                     }
                     if (needGlucose) failure(st, r.error, false)
                 }

@@ -3,6 +3,9 @@ package io.github.manor7777.dexns
 import android.app.Activity
 import android.appwidget.AppWidgetManager
 import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.util.TypedValue
@@ -16,6 +19,7 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.Spinner
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 
@@ -32,6 +36,7 @@ class SettingsActivity : Activity() {
     private lateinit var nsToken: EditText
     private lateinit var unitGroup: RadioGroup
     private lateinit var thresholds: List<EditText>
+    private lateinit var alerts: Switch
     private var showingMmol = true
 
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
@@ -110,17 +115,28 @@ class SettingsActivity : Activity() {
         )
         unitGroup.setOnCheckedChangeListener { _, checked -> onUnitChanged(checked == 1) }
 
+        heading("Alerts")
+        alerts = Switch(this).apply {
+            text = "Notify on lows, highs, fast drops and lost signal"
+            isChecked = s.alerts
+            setOnCheckedChangeListener { _, on -> if (on) askNotificationPermission() }
+        }
+        col.addView(alerts, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        label("Keeps checking while the screen is off (wakes the phone about every 5 minutes; Android may delay this in deep sleep). Needs a widget on the home screen.")
+
         col.addView(Button(this).apply {
             text = "Save"
             setOnClickListener { save() }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(24) })
         col.addView(TextView(this).apply {
-            text = "The widget refreshes every minute while the phone is awake. It is not a medical device: confirm readings with your meter or the official app."
+            text = "The widget refreshes every minute while the phone is awake. Alerts are best effort and do not replace the official app's alarms. It is not a medical device: confirm readings with your meter or the official app."
             textSize = 12f
             alpha = 0.6f
             gravity = Gravity.START
             setPadding(0, dp(16), 0, 0)
         })
+
+        if (s.alerts) askNotificationPermission()
 
         setContentView(ScrollView(this).apply {
             addView(col)
@@ -146,6 +162,13 @@ class SettingsActivity : Activity() {
             e.setText(fmt(mg, toMmol))
         }
         showingMmol = toMmol
+    }
+
+    /** Android 13+ asks the user before an app may post notifications. */
+    private fun askNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
@@ -175,6 +198,8 @@ class SettingsActivity : Activity() {
         s.low = mg[1]
         s.high = mg[2]
         s.urgentHigh = mg[3]
+        s.alerts = alerts.isChecked
+        if (s.alerts) Alerts.ensureChannels(this)
         // A different account / server must not keep showing the old reading.
         if (before != listOf(s.dexUser, s.dexPass, s.dexServer, s.nsUrl, s.nsToken)) State(this).clear()
 

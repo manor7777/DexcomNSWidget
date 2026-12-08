@@ -10,6 +10,7 @@ object Dexcom {
     private const val UA = "Dexcom Share/3.0.2.11 CFNetwork/711.2.23 Darwin/14.0.0"
     private val APP_IDS = listOf("d8665ade-9673-4e27-9ff6-92db4ce13d13", "d89443d2-327c-4a6f-89e5-496bbb0317db")
     private const val ZERO_GUID = "00000000-0000-0000-0000-000000000000"
+    private const val DEADLINE_MS = 40_000L
 
     sealed class Result {
         class Ok(val mgdl: Double, val arrow: String, val delta: Double, val time: Long) : Result()
@@ -43,12 +44,14 @@ object Dexcom {
             st.dexNextLogin = 0
         }
         if (st.authBlocked) return Result.AuthFailed("Dexcom login rejected")
+        // The whole call (a login is up to five requests) must finish well inside the broadcast's time limit.
+        val deadline = System.currentTimeMillis() + DEADLINE_MS
 
         for (attempt in 1..2) {
             if (st.dexSession.isEmpty()) {
                 val now = System.currentTimeMillis()
                 if (now < st.dexNextLogin) return Result.Net("Dexcom login retry in ${(st.dexNextLogin - now + 999) / 1000}s")
-                val (outcome, sid) = login(base, user, pass)
+                val (outcome, sid) = login(base, user, pass, deadline)
                 when (outcome) {
                     Login.Success -> {
                         st.dexSession = sid
@@ -65,7 +68,7 @@ object Dexcom {
                 }
             }
             val url = "$base/Publisher/ReadPublisherLatestGlucoseValues?sessionId=${enc(st.dexSession)}&minutes=1440&maxCount=2"
-            val r = Http.post(url, "{}", UA)
+            val r = Http.post(url, "{}", UA, deadline)
             when {
                 r.netFail -> return Result.Net("Dexcom network error")
                 r.ok -> {
@@ -89,14 +92,14 @@ object Dexcom {
         st.dexNextLogin = System.currentTimeMillis() + delay * 1000L
     }
 
-    private fun login(base: String, user: String, pass: String): Pair<Login, String> {
+    private fun login(base: String, user: String, pass: String, deadline: Long): Pair<Login, String> {
         val authUrl = "$base/General/AuthenticatePublisherAccount"
         val loginUrl = "$base/General/LoginPublisherAccountById"
         for (appId in APP_IDS) {
-            var r1 = Http.post(authUrl, payload("accountName", user, pass, appId), UA)
+            var r1 = Http.post(authUrl, payload("accountName", user, pass, appId), UA, deadline)
             var kind = classify(r1)
             if (kind == Auth.InvalidArgument) {
-                r1 = Http.post(authUrl, payload("accountId", user, pass, appId), UA)
+                r1 = Http.post(authUrl, payload("accountId", user, pass, appId), UA, deadline)
                 kind = classify(r1)
             }
             val accountId = when (kind) {
@@ -109,7 +112,7 @@ object Dexcom {
                 Auth.InvalidArgument -> continue
                 Auth.Transient -> return Login.Transient to ""
             }
-            val r2 = Http.post(loginUrl, payload("accountId", accountId, pass, appId), UA)
+            val r2 = Http.post(loginUrl, payload("accountId", accountId, pass, appId), UA, deadline)
             when (classify(r2)) {
                 Auth.Success -> {
                     val sid = r2.body.trim().trim('"')

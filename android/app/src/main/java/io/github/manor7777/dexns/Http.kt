@@ -11,16 +11,20 @@ class Resp(val netFail: Boolean, val status: Int, val body: String) {
 object Http {
     private const val MAX_BODY = 8 * 1024 * 1024
 
-    fun post(url: String, json: String, ua: String): Resp = call(url, "POST", json, ua, emptyMap())
-    fun get(url: String, ua: String, headers: Map<String, String> = emptyMap()): Resp = call(url, "GET", null, ua, headers)
+    /** `deadline` (epoch ms) bounds the request together with the fixed timeouts; past it the call fails at once. */
+    fun post(url: String, json: String, ua: String, deadline: Long): Resp = call(url, "POST", json, ua, emptyMap(), deadline)
+    fun get(url: String, ua: String, deadline: Long, headers: Map<String, String> = emptyMap()): Resp =
+        call(url, "GET", null, ua, headers, deadline)
 
-    private fun call(url: String, method: String, body: String?, ua: String, headers: Map<String, String>): Resp {
+    private fun call(url: String, method: String, body: String?, ua: String, headers: Map<String, String>, deadline: Long): Resp {
+        val left = deadline - System.currentTimeMillis()
+        if (left < 300) return Resp(true, 0, "")
         var c: HttpURLConnection? = null
         return try {
             c = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
-                connectTimeout = 10_000
-                readTimeout = 15_000
+                connectTimeout = minOf(10_000L, left).toInt()
+                readTimeout = minOf(15_000L, left).toInt()
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", ua)
                 setRequestProperty("Accept", "application/json")

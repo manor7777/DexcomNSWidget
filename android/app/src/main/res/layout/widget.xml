@@ -133,4 +133,46 @@
             android:textColor="#FFFFFF"
             android:text="🍔 0 g" />
     </LinearLayout>
+    <LinearLayout
+        android:id="@+id/row_info3"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="0.8"
+        android:orientation="horizontal">
+        <TextView
+            android:id="@+id/pump"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:autoSizeMaxTextSize="22sp"
+            android:autoSizeMinTextSize="6sp"
+            android:autoSizeStepGranularity="1sp"
+            android:autoSizeTextType="uniform"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#B4DCFF"
+            android:text="🧪 95 U  🔋 100%  📡 3.2d" />
+    </LinearLayout>
+    <LinearLayout
+        android:id="@+id/row_info4"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="0.8"
+        android:orientation="horizontal">
+        <TextView
+            android:id="@+id/extra"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:autoSizeMaxTextSize="22sp"
+            android:autoSizeMinTextSize="6sp"
+            android:autoSizeStepGranularity="1sp"
+            android:autoSizeTextType="uniform"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#FFE150"
+            android:text="TIR 73%   → 7.5" />
+    </LinearLayout>
 </LinearLayout>

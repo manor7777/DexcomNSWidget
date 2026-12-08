@@ -35,6 +35,14 @@ object Render {
         v.setViewVisibility(R.id.row_name, if (s.name.isNotBlank() && heightDp >= 90) View.VISIBLE else View.GONE)
         v.setViewVisibility(R.id.row_info1, if (heightDp >= 60) View.VISIBLE else View.GONE)
         v.setViewVisibility(R.id.row_info2, if (heightDp >= 90) View.VISIBLE else View.GONE)
+        // Pump / sensor and TIR / prediction rows: only on a tall widget, and only when Nightscout supplied them.
+        val pump = pumpText(st)
+        val extra = extraText(s, st)
+        val fresh = s.configured && st.error.isEmpty() && st.readingTime > 0
+        v.setViewVisibility(R.id.row_info3, if (fresh && heightDp >= 130 && pump.isNotEmpty()) View.VISIBLE else View.GONE)
+        v.setViewVisibility(R.id.row_info4, if (fresh && heightDp >= 160 && extra.isNotEmpty()) View.VISIBLE else View.GONE)
+        v.setTextViewText(R.id.pump, pump)
+        v.setTextViewText(R.id.extra, extra)
         v.setTextViewText(R.id.name, s.name)
 
         fun set(value: String, arrow: String, color: Int, age: String, delta: String, iob: String, cob: String) {
@@ -80,12 +88,29 @@ object Render {
         return v
     }
 
+    /** "+3", "-0.4"; a value that rounds to zero is "+0", never "-0". */
     private fun signed(x: Double, decimals: Int): String {
         val t = "%.${decimals}f".format(x)
-        return if (t.startsWith("-")) t else "+$t"
+        return when {
+            !t.startsWith("-") -> "+$t"
+            t.drop(1).all { it == '0' || it == '.' || it == ',' } -> "+" + t.drop(1)
+            else -> t
+        }
     }
 
-    private fun cobText(x: Double): String = "%.1f".format(x).removeSuffix(".0")
+    /** "12" for 12.0 in every locale ("12,0" in German must lose its ",0" too). */
+    private fun cobText(x: Double): String = "%.1f".format(x).replace(Regex("[.,]0$"), "")
+
+    private fun pumpText(st: State): String = listOfNotNull(
+        st.reservoir.takeIf { !it.isNaN() }?.let { if (it < 10) "🧪 ${"%.1f".format(it)} U" else "🧪 ${Math.round(it)} U" },
+        st.pumpBattery.takeIf { it >= 0 }?.let { "🔋 $it%" },
+        st.sensorAgeH.takeIf { !it.isNaN() }?.let { if (it > 24) "📡 ${"%.1f".format(it / 24)}d" else "📡 ${"%.0f".format(it)}h" },
+    ).joinToString("  ")
+
+    private fun extraText(s: Settings, st: State): String = listOfNotNull(
+        st.tir.takeIf { it >= 0 }?.let { "TIR $it%" },
+        st.eventual.takeIf { !it.isNaN() }?.let { "→ " + if (s.mmol) "%.1f".format(it / MG_DL_PER_MMOL) else "%.0f".format(it) },
+    ).joinToString("   ")
 
     private fun age(ms: Long): String {
         val min = (ms.coerceAtLeast(0) / 60_000).toInt()

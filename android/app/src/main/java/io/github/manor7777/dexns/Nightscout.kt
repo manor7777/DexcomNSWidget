@@ -7,11 +7,18 @@ import java.security.MessageDigest
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
+import java.util.TreeMap
 
 /** Nightscout client (port of the glucose / IOB / COB parts of nightscout.rs). */
 object Nightscout {
     private const val UA = "Mozilla/5.0 (Android) DexcomMonitor/1.0"
     private const val IOB_COB_MAX_AGE_MIN = 30L
+    private const val HARDWARE_MAX_AGE_MIN = 120L
+    private const val RESERVOIR_MAX_AGE_MIN = 15L
+    private const val DEADLINE_MS = 30_000L
+    private const val TIR_REFRESH_MS = 15 * 60_000L
+    private const val DAY_MS = 24 * 3_600_000L
+    private const val PEBBLE_BACKOFF_MS = 30 * 60_000L
 
     class Result(
         val ok: Boolean,
@@ -22,6 +29,10 @@ object Nightscout {
         val arrow: String,
         val delta: Double,
         val time: Long,
+        val reservoir: Double? = null,
+        val pumpBattery: Int? = null,
+        val sensorAgeH: Double? = null,
+        val eventual: Double? = null,
     )
 
     private val IOB_PATHS = listOf(
@@ -31,6 +42,12 @@ object Nightscout {
     private val COB_PATHS = listOf(
         "openaps.iob.cob", "openaps.suggested.cob", "openaps.enacted.cob", "openaps.cob", "loop.cob.cob",
         "loop.cob", "loop.predicted.cob", "pump.cob.cob", "pump.cob", "pump.status.cob", "cob.cob", "cob", "iob.cob",
+    )
+    private val BATTERY_PATHS = listOf("pump.battery.percent", "pump.battery.charge", "pump.status.battery.percent", "pump.battery")
+    private val RESERVOIR_PATHS = listOf("pump.reservoir", "openaps.suggested.reservoir", "openaps.enacted.reservoir", "loop.reservoir", "reservoir")
+    private val SENSOR_PATHS = listOf("pump.sensor.age", "pump.status.sensor.age", "sensor.age", "loop.sensor.age")
+    private val EVENTUAL_PATHS = listOf(
+        "openaps.suggested.eventualBG", "openaps.enacted.eventualBG", "loop.eventualBG", "openaps.eventualBG", "eventualBG",
     )
 
     /** `null` = ok (normalised URL returned via [normalized]); otherwise a user-readable error. */
@@ -73,7 +90,8 @@ object Nightscout {
             secret.length == 40 && secret.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' } -> secret.lowercase()
             else -> MessageDigest.getInstance("SHA-1").digest(secret.toByteArray()).joinToString("") { "%02x".format(it) }
         }
-        val net = Net(secret, hashed, st)
+        val net = Net(secret, hashed, st, System.currentTimeMillis() + DEADLINE_MS)
+        val now = System.currentTimeMillis()
 
         var ok = false
         var iob: Double? = null
@@ -82,6 +100,10 @@ object Nightscout {
         var arrow = "?"
         var delta = Double.NaN
         var time = 0L
+        var reservoir: Double? = null
+        var battery: Int? = null
+        var sensorAge: Double? = null
+        var eventual: Double? = null
 
         net.json("$base/api/v1/devicestatus.json?count=5")?.let { doc ->
             if (doc is JSONArray) {
@@ -89,29 +111,40 @@ object Nightscout {
                 val entries = (0 until doc.length()).mapNotNull { doc.optJSONObject(it) }
                     .mapIndexed { i, o -> Triple(o, entryTime(o), i) }
                     .sortedByDescending { it.second ?: Long.MIN_VALUE }
-                iob = firstDouble(entries, IOB_PATHS, listOf("iob", "amount", "value"))
-                cob = firstDouble(entries, COB_PATHS, listOf("cob", "amount", "value"))
+                iob = firstDouble(entries, IOB_PATHS, IOB_COB_MAX_AGE_MIN, listOf("iob", "amount", "value"))
+                cob = firstDouble(entries, COB_PATHS, IOB_COB_MAX_AGE_MIN, listOf("cob", "amount", "value"))
+                // 0 U is a real value (empty reservoir).
+                reservoir = firstDouble(entries, RESERVOIR_PATHS, RESERVOIR_MAX_AGE_MIN, null)?.takeIf { it >= 0 }
+                battery = firstDouble(entries, BATTERY_PATHS, HARDWARE_MAX_AGE_MIN, null)?.takeIf { it >= 0 }?.let { Math.round(it).toInt() }
+                sensorAge = firstDouble(entries, SENSOR_PATHS, HARDWARE_MAX_AGE_MIN, null)?.takeIf { it > 0 }
+                eventual = firstDouble(entries, EVENTUAL_PATHS, IOB_COB_MAX_AGE_MIN, null)?.takeIf { it > 0 }
             }
         }
-        // Pebble endpoint: only a fallback when devicestatus has no IOB / COB.
-        if (iob == null || cob == null) {
+        // Pebble endpoint: only a fallback when devicestatus has no IOB / COB, and not again for a while once it had
+        // nothing to add (sites without a loop system).
+        if (!net.stop() && (iob == null || cob == null) && now >= st.pebbleSkipUntil) {
             (net.json("$base/api/v1/pebble") as? JSONObject)?.let { root ->
                 val bg = root.optJSONArray("bgs")?.optJSONObject(0)
+                val before = iob to cob
                 if (bg != null) {
                     if (iob == null) iob = bg.opt("iob")?.let { tryDouble(it, listOf("iob", "amount", "value"), 0) }
                     if (cob == null) cob = bg.opt("cob")?.let { tryDouble(it, listOf("cob", "amount", "value"), 0) }
                     if (iob != null || cob != null) ok = true
                 }
+                st.pebbleSkipUntil = if ((iob to cob) == before) now + PEBBLE_BACKOFF_MS else 0L
             }
         }
-        if (needGlucose) {
+        if (needGlucose && !net.stop()) {
             (net.json("$base/api/v1/entries.json?count=4") as? JSONArray)?.let { arr ->
                 ok = true
                 val rs = ArrayList<Triple<Double, Long?, String>>()
                 for (i in 0 until arr.length()) {
                     val e = arr.optJSONObject(i) ?: continue
                     val sgv = e.opt("sgv")?.let { tryDouble(it, null, 0) } ?: continue
-                    if (sgv > 0) rs.add(Triple(sgv, entryTime(e), e.optString("direction", "")))
+                    val t = entryTime(e)
+                    // Several uploaders can post the same reading: skip copies, or the delta would be zero-gap.
+                    if (t != null && rs.any { it.second == t }) continue
+                    if (sgv > 0) rs.add(Triple(sgv, t, e.optString("direction", "")))
                     if (rs.size >= 2) break
                 }
                 if (rs.isNotEmpty()) {
@@ -129,6 +162,31 @@ object Nightscout {
                 }
             }
         }
+        // Time in range over 24 h: the first fetch loads the day, later ones only readings newer than the newest held.
+        if (!net.stop() && now - st.tirFetchedAt >= TIR_REFRESH_MS) {
+            val map = decodeReadings(st.readings)
+            val newest = map.lastEntry()?.key
+            val url = if (newest != null && newest > now - DAY_MS) {
+                "$base/api/v1/entries.json?count=500&find%5Bdate%5D%5B%24gt%5D=$newest"
+            } else {
+                "$base/api/v1/entries.json?count=2000&find%5Bdate%5D%5B%24gte%5D=${now - DAY_MS}"
+            }
+            (net.json(url) as? JSONArray)?.let { arr ->
+                ok = true
+                for (i in 0 until arr.length()) {
+                    val e = arr.optJSONObject(i) ?: continue
+                    val v = e.opt("sgv")?.let { tryDouble(it, null, 0) } ?: continue
+                    val t = entryTime(e) ?: continue
+                    if (v > 0) map[t] = v
+                }
+                val day = map.tailMap(now - DAY_MS, true)
+                st.readings = encodeReadings(day)
+                st.tir = if (day.isEmpty()) -1 else Math.round(day.values.count { it >= s.low && it <= s.high } * 100.0 / day.size).toInt()
+                st.tirFetchedAt = now
+            }
+        }
+        if (now - st.tirFetchedAt > 2 * TIR_REFRESH_MS) st.tir = -1
+
         if (!ok) {
             val msg = when {
                 net.sawAuthFailure -> "Nightscout login failed"
@@ -138,16 +196,33 @@ object Nightscout {
             }
             return fail(msg)
         }
-        return Result(true, "", iob, cob, mgdl, arrow, delta, time)
+        return Result(true, "", iob, cob, mgdl, arrow, delta, time, reservoir, battery, sensorAge, eventual)
     }
 
     private fun fail(msg: String) = Result(false, msg, null, null, null, "?", Double.NaN, 0)
 
     /** GET + parse with the API-secret header first, then `?token=` (access tokens); the working scheme is remembered. */
-    private class Net(val secret: String, val hashed: String, val st: State) {
+    private fun decodeReadings(s: String): TreeMap<Long, Double> {
+        val m = TreeMap<Long, Double>()
+        for (p in s.split(';')) {
+            val i = p.indexOf(':')
+            if (i <= 0) continue
+            val t = p.substring(0, i).toLongOrNull() ?: continue
+            val v = p.substring(i + 1).toDoubleOrNull() ?: continue
+            m[t] = v
+        }
+        return m
+    }
+
+    private fun encodeReadings(m: Map<Long, Double>) = m.entries.joinToString(";") { "${it.key}:${Math.round(it.value)}" }
+
+    private class Net(val secret: String, val hashed: String, val st: State, val deadline: Long) {
         var sawAuthFailure = false
         var sawRedirect = false
         var sawNetFailure = false
+
+        /** Out of time, or the site is unreachable: further requests would only wait for their own timeouts. */
+        fun stop() = sawNetFailure || System.currentTimeMillis() >= deadline
 
         fun json(url: String): Any? {
             // true = token query, false = api-secret header, null = no auth
@@ -158,9 +233,9 @@ object Nightscout {
             }
             for (m in modes) {
                 val r = when (m) {
-                    true -> Http.get(url + (if (url.contains('?')) "&" else "?") + "token=" + java.net.URLEncoder.encode(secret, "UTF-8"), UA)
-                    false -> Http.get(url, UA, mapOf("api-secret" to hashed))
-                    null -> Http.get(url, UA)
+                    true -> Http.get(url + (if (url.contains('?')) "&" else "?") + "token=" + java.net.URLEncoder.encode(secret, "UTF-8"), UA, deadline)
+                    false -> Http.get(url, UA, deadline, mapOf("api-secret" to hashed))
+                    null -> Http.get(url, UA, deadline)
                 }
                 if (r.netFail) { sawNetFailure = true; return null }
                 if (r.ok) {
@@ -176,8 +251,8 @@ object Nightscout {
         }
     }
 
-    private fun firstDouble(entries: List<Triple<JSONObject, Long?, Int>>, paths: List<String>, keys: List<String>?): Double? {
-        val maxAge = IOB_COB_MAX_AGE_MIN * 60_000
+    private fun firstDouble(entries: List<Triple<JSONObject, Long?, Int>>, paths: List<String>, maxAgeMin: Long, keys: List<String>?): Double? {
+        val maxAge = maxAgeMin * 60_000
         for ((el, t, idx) in entries) {
             val fresh = if (t == null) idx == 0 else System.currentTimeMillis() - t <= maxAge
             if (!fresh) continue
