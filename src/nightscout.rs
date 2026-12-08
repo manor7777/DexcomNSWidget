@@ -4,8 +4,9 @@ use crate::http::{self, HttpResult};
 use chrono::{DateTime, Duration, Local, TimeZone, Utc};
 use serde_json::Value;
 use sha1::{Digest, Sha1};
+use std::collections::BTreeMap;
 use std::net::IpAddr;
-use std::time::Instant;
+use std::time::{Duration as StdDuration, Instant};
 
 #[derive(Clone, Debug)]
 pub struct NightscoutData {
@@ -20,6 +21,8 @@ pub struct NightscoutData {
     pub delta: f64,
     pub has_delta: bool,
     pub timestamp: Option<DateTime<Local>>,
+    /// Recent readings (time, mg/dL), oldest first, for the trend graph.
+    pub history: Vec<(DateTime<Local>, f64)>,
 
     pub iob: Option<f64>,
     pub cob: Option<f64>,
@@ -44,6 +47,7 @@ impl NightscoutData {
             delta: 0.0,
             has_delta: false,
             timestamp: None,
+            history: Vec::new(),
             iob: None,
             cob: None,
             reservoir_units: None,
@@ -129,6 +133,10 @@ const HARDWARE_MAX_AGE_MIN: i64 = 120;
 // this is treated as unknown rather than shown/alarmed on.
 const RESERVOIR_MAX_AGE_MIN: i64 = 15;
 const TIR_REFRESH_MINUTES: f64 = 5.0;
+/// How far back the trend graph goes.
+const HISTORY_HOURS: i64 = 3;
+/// After the pebble endpoint had nothing to add, don't ask it again for this long.
+const PEBBLE_BACKOFF_MINUTES: i64 = 30;
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DexcomMonitor/1.0";
 
 struct StatusEntry<'a> {
@@ -145,9 +153,13 @@ pub struct NightscoutService {
     saw_redirect: bool,
     saw_network_failure: bool,
 
-    tir_percent: i32,
+    deadline: Instant,
+
     tir_fetched: Option<DateTime<Local>>,
-    tir_key: String,
+    /// The last 24 h of glucose readings (epoch ms -> mg/dL), fetched incrementally; keyed by site + secret.
+    readings: BTreeMap<i64, f64>,
+    readings_key: String,
+    pebble_skip_until: Option<DateTime<Local>>,
 
     // AAPS only uploads "configuration" about hourly, so the last known insulin type is cached
     // and kept until a newer one is found (or the URL/secret changes).
@@ -247,9 +259,11 @@ impl NightscoutService {
             saw_auth_failure: false,
             saw_redirect: false,
             saw_network_failure: false,
-            tir_percent: -1,
+            deadline: Instant::now(),
             tir_fetched: None,
-            tir_key: String::new(),
+            readings: BTreeMap::new(),
+            readings_key: String::new(),
+            pebble_skip_until: None,
             insulin_id: -1,
             insulin_fetched: None,
             insulin_key: String::new(),
@@ -290,13 +304,18 @@ impl NightscoutService {
             };
             self.secret = secret.clone();
             self.mode = AuthMode::ApiSecretHeader;
+        }
+        let site_key = format!("{clean}|{secret}");
+        if site_key != self.readings_key {
+            self.readings_key = site_key;
+            self.readings.clear();
             self.tir_fetched = None;
+            self.pebble_skip_until = None;
         }
         self.saw_auth_failure = false;
         self.saw_redirect = false;
         self.saw_network_failure = false;
-
-        let expired = || Instant::now() >= deadline;
+        self.deadline = deadline;
 
         // 1. Device status (IOB / COB / hardware / predicted BG)
         if let Some(doc) = self.get_json(&format!("{clean}/api/v1/devicestatus.json?count=5")) {
@@ -306,42 +325,60 @@ impl NightscoutService {
             }
         }
 
-        // 2. Pebble endpoint - only as a fallback when devicestatus has no IOB / COB
-        if !expired() && (data.iob.is_none() || data.cob.is_none()) {
+        // 2. Pebble endpoint - only as a fallback when devicestatus has no IOB / COB, and not again for a while
+        //    once it had nothing to add (sites without a loop system).
+        let pebble_due = force || self.pebble_skip_until.is_none_or(|t| Local::now() >= t);
+        if !self.should_stop() && pebble_due && (data.iob.is_none() || data.cob.is_none()) {
             if let Some(doc) = self.get_json(&format!("{clean}/api/v1/pebble")) {
+                let before = (data.iob, data.cob);
                 extract_from_pebble(&doc, &mut data);
+                self.pebble_skip_until =
+                    ((data.iob, data.cob) == before).then(|| Local::now() + Duration::minutes(PEBBLE_BACKOFF_MINUTES));
             }
         }
 
         // 3. Latest glucose (only when Nightscout is the glucose source)
-        if need_glucose && !expired() {
+        if need_glucose && !self.should_stop() {
             if let Some(doc) = self.get_json(&format!("{clean}/api/v1/entries.json?count=4")) {
                 if doc.is_array() {
                     data.ok = true;
                     extract_latest_glucose(&doc, &mut data);
+                    merge_entries(&doc, &mut self.readings);
                 }
             }
         }
 
-        // 4. Time in range over the last 24 h (refreshed every few minutes, not on every poll)
-        let tir_key = format!("{tir_low:.2}|{tir_high:.2}");
-        let tir_stale = self.tir_fetched.map_or(true, |t| (Local::now() - t).num_seconds() as f64 / 60.0 >= TIR_REFRESH_MINUTES);
-        if !expired() && (force || tir_key != self.tir_key || tir_stale) {
-            let since_ms = (Utc::now() - Duration::hours(24)).timestamp_millis();
-            let url = format!("{clean}/api/v1/entries.json?count=2000&find%5Bdate%5D%5B%24gte%5D={since_ms}");
+        // 4. Time in range over the last 24 h. The first fetch loads the whole day; later ones only ask for
+        //    readings newer than the newest one already held (refreshed every few minutes, not on every poll).
+        let tir_stale = self.tir_fetched.is_none_or(|t| (Local::now() - t).num_seconds() as f64 / 60.0 >= TIR_REFRESH_MINUTES);
+        if !self.should_stop() && (force || tir_stale) {
+            let day_ago = (Utc::now() - Duration::hours(24)).timestamp_millis();
+            let url = match self.readings.last_key_value() {
+                Some((&newest, _)) if self.tir_fetched.is_some() && newest > day_ago => {
+                    format!("{clean}/api/v1/entries.json?count=500&find%5Bdate%5D%5B%24gt%5D={newest}")
+                }
+                _ => format!("{clean}/api/v1/entries.json?count=2000&find%5Bdate%5D%5B%24gte%5D={day_ago}"),
+            };
             if let Some(doc) = self.get_json(&url) {
                 if doc.is_array() {
                     data.ok = true;
-                    self.tir_percent = compute_tir(&doc, tir_low, tir_high);
+                    merge_entries(&doc, &mut self.readings);
                     self.tir_fetched = Some(Local::now());
-                    self.tir_key = tir_key;
                 }
             }
         }
+        let day_ago = (Utc::now() - Duration::hours(24)).timestamp_millis();
+        self.readings = self.readings.split_off(&day_ago);
         data.tir_percent = match self.tir_fetched {
-            Some(t) if (Local::now() - t).num_hours() < 1 => self.tir_percent,
+            Some(t) if (Local::now() - t).num_hours() < 1 => tir_from(&self.readings, tir_low, tir_high),
             _ => -1,
         };
+        let graph_from = (Utc::now() - Duration::hours(HISTORY_HOURS)).timestamp_millis();
+        data.history = self
+            .readings
+            .range(graph_from..)
+            .filter_map(|(&ms, &v)| Some((Utc.timestamp_millis_opt(ms).single()?.with_timezone(&Local), v)))
+            .collect();
 
         // 5. Insulin type: newest devicestatus whose configuration actually contains "insulin"
         let ins_key = format!("{clean}|{secret}");
@@ -356,7 +393,7 @@ impl NightscoutService {
         } else {
             let wait_min = if self.insulin_id >= 0 { 10.0 } else { 2.0 };
             let due = self.insulin_fetched.map_or(true, |t| (Local::now() - t).num_seconds() as f64 / 60.0 >= wait_min);
-            if !expired() && (force || due) {
+            if !self.should_stop() && (force || due) {
                 let url = format!("{clean}/api/v1/devicestatus.json?find%5Bconfiguration.insulin%5D%5B%24exists%5D=true&count=1");
                 if let Some(doc) = self.get_json(&url) {
                     if let Some(arr) = doc.as_array() {
@@ -384,7 +421,7 @@ impl NightscoutService {
                 "Nightscout URL redirects - use the final https URL"
             } else if self.saw_network_failure {
                 "Nightscout unreachable"
-            } else if expired() {
+            } else if Instant::now() >= deadline {
                 "Nightscout request timed out"
             } else {
                 "Nightscout returned no usable data"
@@ -397,6 +434,11 @@ impl NightscoutService {
     // ---------------------------------------------------------------------------------------------
     // HTTP
     // ---------------------------------------------------------------------------------------------
+
+    /// Out of time, or the site is unreachable: further requests would only wait for their own timeouts.
+    fn should_stop(&self) -> bool {
+        self.saw_network_failure || Instant::now() + StdDuration::from_millis(200) >= self.deadline
+    }
 
     /// GET + parse. `None` on any failure (the flags tell why). Tries the API-secret header first and
     /// falls back to the ?token= query parameter (Nightscout access tokens) on 401/403; the working
@@ -454,10 +496,10 @@ impl NightscoutService {
                         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }
                     })
                     .collect();
-                http::get(&format!("{url}{sep}token={tok}"), UA, &[])
+                http::get(&format!("{url}{sep}token={tok}"), UA, &[], self.deadline)
             }
-            AuthMode::ApiSecretHeader => http::get(url, UA, &[("api-secret", &self.hashed_secret)]),
-            AuthMode::None => http::get(url, UA, &[]),
+            AuthMode::ApiSecretHeader => http::get(url, UA, &[("api-secret", &self.hashed_secret)], self.deadline),
+            AuthMode::None => http::get(url, UA, &[], self.deadline),
         }
     }
 }
@@ -566,8 +608,14 @@ fn extract_latest_glucose(root: &Value, data: &mut NightscoutData) {
     for entry in arr {
         if let Some(sgv) = get_ci(entry, "sgv").and_then(|v| try_extract_double(v, None, 0)) {
             if sgv > 0.0 {
+                let time = get_entry_time(entry);
+                // Several uploaders (e.g. xDrip and AAPS) can post the same reading: skip the copies, or the
+                // delta would be computed between a reading and itself.
+                if time.is_some() && readings.iter().any(|r| r.1 == time) {
+                    continue;
+                }
                 let dir = get_ci(entry, "direction").and_then(Value::as_str).unwrap_or("").to_string();
-                readings.push((sgv, get_entry_time(entry), dir));
+                readings.push((sgv, time, dir));
             }
         }
         if readings.len() >= 2 {
@@ -599,18 +647,22 @@ fn extract_latest_glucose(root: &Value, data: &mut NightscoutData) {
     }
 }
 
-fn compute_tir(root: &Value, low: f64, high: f64) -> i32 {
-    let (mut total, mut in_range) = (0u32, 0u32);
+/// Adds every timestamped glucose entry to `map` (keyed by time, so duplicate uploads count once).
+fn merge_entries(root: &Value, map: &mut BTreeMap<i64, f64>) {
     for entry in root.as_array().into_iter().flatten() {
-        if let Some(sgv) = get_ci(entry, "sgv").and_then(|v| try_extract_double(v, None, 0)) {
-            if sgv > 0.0 {
-                total += 1;
-                if sgv >= low && sgv <= high {
-                    in_range += 1;
-                }
-            }
+        let Some(sgv) = get_ci(entry, "sgv").and_then(|v| try_extract_double(v, None, 0)) else { continue };
+        if sgv <= 0.0 {
+            continue;
+        }
+        if let Some(t) = get_entry_time(entry) {
+            map.insert(t.timestamp_millis(), sgv);
         }
     }
+}
+
+fn tir_from(map: &BTreeMap<i64, f64>, low: f64, high: f64) -> i32 {
+    let total = map.len();
+    let in_range = map.values().filter(|&&v| v >= low && v <= high).count();
     if total == 0 { -1 } else { ((in_range as f64 / total as f64) * 100.0).round() as i32 }
 }
 
@@ -712,9 +764,26 @@ mod tests {
 
     #[test]
     fn tir_and_insulin() {
-        let v: Value = serde_json::json!([{"sgv":100},{"sgv":50},{"sgv":200},{"sgv":120}]);
-        assert_eq!(compute_tir(&v, 72.0, 180.0), 50);
+        // The duplicate upload of the 100 reading must count once.
+        let v: Value = serde_json::json!([{"sgv":100,"date":1},{"sgv":100,"date":1},{"sgv":50,"date":2},{"sgv":200,"date":3},{"sgv":120,"date":4}]);
+        let mut m = BTreeMap::new();
+        merge_entries(&v, &mut m);
+        assert_eq!(m.len(), 4);
+        assert_eq!(tir_from(&m, 72.0, 180.0), 50);
         assert_eq!(insulin_name(3), "Ultra-Rapid (Fiasp)");
         assert_eq!(insulin_name(-1), "");
+    }
+
+    #[test]
+    fn duplicate_uploads_keep_the_delta() {
+        let v: Value = serde_json::json!([
+            {"sgv":120,"date":1_700_000_300_000i64,"direction":"Flat"},
+            {"sgv":120,"date":1_700_000_300_000i64,"direction":"Flat"},
+            {"sgv":110,"date":1_700_000_000_000i64}
+        ]);
+        let mut d = NightscoutData::new();
+        extract_latest_glucose(&v, &mut d);
+        assert!(d.has_glucose && d.has_delta);
+        assert!((d.delta - 10.0).abs() < 1e-9);
     }
 }

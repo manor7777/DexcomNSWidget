@@ -2,7 +2,7 @@
 //! UI `View`, so it can also render offscreen for screenshots.
 
 use super::{BANNER_HEIGHT, COLLAPSED_HEIGHT, EXPANDED_HEIGHT};
-use crate::monitor::{Monitor, Rgb};
+use crate::monitor::{GRAPH_HEIGHT, GRAPH_TOP, Monitor, Rgb};
 use gtk::cairo::{self, Context, LinearGradient, RadialGradient};
 use gtk::pango::{self, Alignment, EllipsizeMode, FontDescription, Weight};
 
@@ -318,8 +318,35 @@ fn draw_scene(cr: &Context, m: &Monitor, v: &View, f: &Fonts, zoom: f32, mx: f32
         let a = a_u8(190.0 * fade * progress);
         text(cr, f, Style::Small, &m.dex_source_text, Rgb(200, 200, 200), a, ux, (135.0 * s).round());
         text(cr, f, Style::Small, &m.ns_source_text, Rgb(200, 200, 200), a, ux, (148.0 * s).round());
+        draw_graph(cr, m, f, ux as f64, (GRAPH_TOP * s) as f64, (v.w - 2.0 * ux) as f64, (GRAPH_HEIGHT * s) as f64, fade * progress)?;
     }
     cr.restore()
+}
+
+/// Last few hours of readings as dots over the target-range band.
+#[allow(clippy::too_many_arguments)]
+fn draw_graph(cr: &Context, m: &Monitor, f: &Fonts, x: f64, y: f64, w: f64, h: f64, alpha: f32) -> Result<(), cairo::Error> {
+    let a = alpha as f64;
+    rounded_rect(cr, x, y, w, h, 4.0);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.05 * a);
+    cr.fill()?;
+    let Some(g) = m.graph() else {
+        text(cr, f, Style::Small, "No graph data yet", Rgb(150, 150, 150), (160.0 * alpha).round() as u8, x as f32 + 6.0, (y + h / 2.0 - 6.0) as f32);
+        return Ok(());
+    };
+    cr.rectangle(x, y + g.band.0 as f64 * h, w, (g.band.1 - g.band.0) as f64 * h);
+    cr.set_source_rgba(0.0, 1.0, 0.0, 0.08 * a);
+    cr.fill()?;
+    let r = (h / 22.0).clamp(1.2, 3.0);
+    let pad = r + 1.0;
+    for p in &g.points {
+        let px = x + pad + p.fx as f64 * (w - 2.0 * pad);
+        let py = y + pad + p.fy as f64 * (h - 2.0 * pad);
+        cr.arc(px, py, r, 0.0, std::f64::consts::TAU);
+        set_color(cr, p.color, 0.9 * a);
+        cr.fill()?;
+    }
+    Ok(())
 }
 
 /// Non-dismissable "Low Reservoir" banner across the top of the window.

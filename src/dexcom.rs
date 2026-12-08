@@ -28,6 +28,8 @@ pub struct DexcomData {
     pub delta: f64, // mg/dL per ~5 minutes
     pub has_delta: bool,
     pub timestamp: Option<DateTime<Local>>,
+    /// Recent readings (time, mg/dL), oldest first, for the trend graph.
+    pub history: Vec<(DateTime<Local>, f64)>,
 }
 
 impl DexcomData {
@@ -40,6 +42,7 @@ impl DexcomData {
             delta: 0.0,
             has_delta: false,
             timestamp: None,
+            history: Vec::new(),
         }
     }
 }
@@ -73,6 +76,8 @@ const ZERO_GUID: &str = "00000000-0000-0000-0000-000000000000";
 const READING_INTERVAL_SECONDS: f64 = 285.0;
 const FALLBACK_SKIP_SECONDS: f64 = 150.0;
 const MAX_SECONDS_BETWEEN_NETWORK_FETCHES: f64 = 90.0;
+/// Readings requested per fetch: 3 hours at one every 5 minutes, for the trend graph.
+const HISTORY_COUNT: usize = 37;
 
 pub struct DexcomService {
     session_id: String,
@@ -182,7 +187,7 @@ impl DexcomService {
                 return timed_out();
             }
             self.last_network_fetch = Some(Local::now());
-            match self.fetch_glucose_json(base) {
+            match self.fetch_glucose_json(base, deadline) {
                 FetchOutcome::Ok(json) => {
                     let result = parse_readings(&json);
                     if result.status == DexcomStatus::Ok {
@@ -237,10 +242,10 @@ impl DexcomService {
         self.next_login_allowed = Some(Utc::now() + Duration::seconds(delay));
     }
 
-    fn fetch_glucose_json(&self, base: &str) -> FetchOutcome {
+    fn fetch_glucose_json(&self, base: &str, deadline: Instant) -> FetchOutcome {
         let sid = urlencode(&self.session_id);
-        let url = format!("{base}/Publisher/ReadPublisherLatestGlucoseValues?sessionId={sid}&minutes=1440&maxCount=2");
-        let r = http::post_json(&url, "{}", UA);
+        let url = format!("{base}/Publisher/ReadPublisherLatestGlucoseValues?sessionId={sid}&minutes=1440&maxCount={HISTORY_COUNT}");
+        let r = http::post_json(&url, "{}", UA, deadline);
         if r.network_failed {
             FetchOutcome::Failed
         } else if r.success {
@@ -265,10 +270,10 @@ impl DexcomService {
             if Instant::now() >= deadline {
                 return (LoginOutcome::Transient, String::new());
             }
-            let mut r1 = http::post_json(&auth_url, &payload("accountName", username, password, app_id), UA);
+            let mut r1 = http::post_json(&auth_url, &payload("accountName", username, password, app_id), UA, deadline);
             let mut kind = classify_auth(&r1);
             if kind == AuthKind::InvalidArgument {
-                r1 = http::post_json(&auth_url, &payload("accountId", username, password, app_id), UA);
+                r1 = http::post_json(&auth_url, &payload("accountId", username, password, app_id), UA, deadline);
                 kind = classify_auth(&r1);
             }
 
@@ -285,7 +290,7 @@ impl DexcomService {
                 AuthKind::Transient => return (LoginOutcome::Transient, String::new()),
             };
 
-            let r2 = http::post_json(&login_url, &payload("accountId", &account_id, password, app_id), UA);
+            let r2 = http::post_json(&login_url, &payload("accountId", &account_id, password, app_id), UA, deadline);
             match classify_auth(&r2) {
                 AuthKind::Success => {
                     let sid = r2.body.trim().trim_matches('"').to_string();
@@ -418,6 +423,16 @@ fn parse_readings(json: &str) -> DexcomData {
     let mut data = DexcomData::fail(DexcomStatus::Ok, "");
     data.value = value;
     data.timestamp = parse_dexcom_date(latest);
+    data.history = arr
+        .iter()
+        .filter_map(|r| {
+            let v = read_value(r);
+            (v > 0).then_some(())?;
+            Some((parse_dexcom_date(r)?, v as f64))
+        })
+        .collect();
+    data.history.sort_by_key(|(t, _)| *t);
+    data.history.dedup_by_key(|(t, _)| *t);
 
     let trend = match get_prop(latest, "Trend") {
         Some(Value::String(s)) => s.clone(),
@@ -463,6 +478,8 @@ mod tests {
         assert_eq!(d.trend_arrow, "→");
         assert!(d.has_delta);
         assert!((d.delta - 10.0).abs() < 1e-9); // 5 minute gap
+        assert_eq!(d.history.len(), 2);
+        assert_eq!(d.history[0].1, 110.0); // oldest first
     }
 
     #[test]

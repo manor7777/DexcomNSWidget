@@ -15,6 +15,8 @@ pub struct TrayState {
     pub rgb: bool,
     pub magnifier: bool,
     pub snooze: String,
+    /// Current reading, shown as the tray item's title and tooltip.
+    pub tip: String,
 }
 
 pub struct DexTray {
@@ -56,7 +58,15 @@ impl ksni::Tray for DexTray {
         "dexns-viewer".into()
     }
     fn title(&self) -> String {
-        "Dexcom / Nightscout Viewer".into()
+        self.state.tip.lines().next().unwrap_or("Dexcom / Nightscout Viewer").to_string()
+    }
+    fn tool_tip(&self) -> ksni::ToolTip {
+        let mut lines = self.state.tip.lines();
+        ksni::ToolTip {
+            title: lines.next().unwrap_or("Dexcom / Nightscout Viewer").to_string(),
+            description: lines.collect::<Vec<_>>().join("\n"),
+            ..Default::default()
+        }
     }
     fn icon_name(&self) -> String {
         "dexns-viewer".into()
@@ -94,7 +104,7 @@ impl ksni::Tray for DexTray {
 
 /// `None` when there is no session bus or no tray host.
 pub fn spawn() -> Option<TrayHandle> {
-    let tray = DexTray { state: TrayState { rgb: false, magnifier: false, snooze: "Snooze Alarm".into() } };
+    let tray = DexTray { state: TrayState { rgb: false, magnifier: false, snooze: "Snooze Alarm".into(), tip: String::new() } };
     match tray.spawn() {
         Ok(h) => Some(TrayHandle(h)),
         Err(e) => {

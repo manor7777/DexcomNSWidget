@@ -33,7 +33,8 @@ pub const FADE_DURATION_MS: f64 = 1000.0;
 pub const BANNER_HEIGHT: f32 = 20.0;
 pub const BASE_WIDTH: f32 = 205.0;
 pub const COLLAPSED_HEIGHT: f32 = 96.0;
-pub const EXPANDED_HEIGHT: f32 = 168.0;
+/// Room for the details, the source lines and the trend graph below them.
+pub const EXPANDED_HEIGHT: f32 = crate::monitor::GRAPH_TOP + crate::monitor::GRAPH_HEIGHT + 8.0;
 
 pub struct App {
     pub mon: Monitor,
@@ -56,6 +57,8 @@ pub struct App {
 
     // --- low reservoir banner animation ---
     pub banner_frac: f32,
+    /// Tooltip last sent to the tray icon, so it is only updated when the text changes.
+    last_tray_tip: String,
     banner_start_frac: f32,
     banner_target_frac: f32,
 
@@ -102,6 +105,7 @@ impl App {
             fade_start: t0,
             fade_alpha: 0.0,
             banner_frac: 0.0,
+            last_tray_tip: String::new(),
             banner_start_frac: 0.0,
             banner_target_frac: 0.0,
             is_mouse_over: false,
@@ -400,6 +404,11 @@ impl App {
     fn clock_tick(&mut self) {
         self.reassert_topmost();
         self.mon.monitor_tick();
+        let tip = self.mon.tray_tip();
+        if tip != self.last_tray_tip {
+            crate::window::tray_set_tip(self.hwnd, &tip);
+            self.last_tray_tip = tip;
+        }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -552,7 +561,7 @@ fn set_window_composition_attribute() -> Option<SetWcaFn> {
     use windows::core::{PCSTR, w};
     unsafe {
         let h = GetModuleHandleW(w!("user32.dll")).ok()?;
-        let p = GetProcAddress(h, PCSTR(b"SetWindowCompositionAttribute ".as_ptr()))?;
+        let p = GetProcAddress(h, PCSTR(b"SetWindowCompositionAttribute\0".as_ptr()))?;
         Some(std::mem::transmute::<_, SetWcaFn>(p))
     }
 }

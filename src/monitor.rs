@@ -24,6 +24,29 @@ const STALE_BEEP_MINUTES: f64 = 5.0;
 const ERROR_AFTER_FAILURES: u32 = 2; // transient failures tolerated before showing ERROR
 const FALLBACK_BEEP_SECONDS: f64 = 4.0; // repeat interval of the built-in alarm sound
 const NS_DATA_MAX_AGE_MINUTES: f64 = 10.0; // how long old Nightscout values are kept on failure
+/// A Dexcom reading older than this makes Nightscout fetch glucose too, as a fallback source.
+const DEX_FALLBACK_AFTER_MINUTES: f64 = 11.0;
+/// Falling at least this fast (mg/dL per 5 minutes, about 3 mg/dL per minute) counts as "falling fast".
+const FALLING_FAST_MGDL_PER_5MIN: f64 = -15.0;
+/// How much reading history the trend graph shows.
+pub const GRAPH_HOURS: i64 = 3;
+/// Top and height of the trend graph in the expanded widget (DIPs, before UI scaling).
+pub const GRAPH_TOP: f32 = 164.0;
+pub const GRAPH_HEIGHT: f32 = 40.0;
+
+/// One plotted reading: position as fractions of the graph box (x 0 = oldest, y 0 = top) and its colour.
+pub struct GraphPoint {
+    pub fx: f32,
+    pub fy: f32,
+    pub color: Rgb,
+}
+
+/// The trend graph, laid out independently of any drawing API.
+pub struct Graph {
+    pub points: Vec<GraphPoint>,
+    /// Target range band (low..high threshold) as fractions of the height, top first.
+    pub band: (f32, f32),
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Rgb(pub u8, pub u8, pub u8);
@@ -38,8 +61,12 @@ impl Rgb {
 
 pub enum FetchMsg {
     Dex(DexcomData),
+    /// The data, and whether glucose was requested from Nightscout.
     Ns(NightscoutData, bool),
 }
+
+/// Everything the widget shows, to tell whether a tick changed anything worth a repaint.
+type Shown = (String, Rgb, String, String, String, String, bool);
 
 pub struct Monitor {
     pub settings: AppSettings,
@@ -82,6 +109,21 @@ pub struct Monitor {
     last_stale_beep: Option<DateTime<Local>>,
     consecutive_failures: u32,
     is_first_load: bool,
+
+    // --- Nightscout as a fallback glucose source while Dexcom fails ---
+    dex_failures: u32,
+    /// The reading shown came from Nightscout although Dexcom is configured.
+    pub ns_fallback: bool,
+
+    // --- trend alerts (falling fast / predicted low) ---
+    last_trend_arrow: &'static str,
+    last_delta_mgdl: Option<f64>,
+    eventual_mgdl: f64,
+    /// Banner text of the active trend alert.
+    trend_alert: Option<String>,
+
+    /// Recent readings (time, mg/dL), oldest first, for the trend graph.
+    pub history: Vec<(DateTime<Local>, f64)>,
 
     active_alarm_path: Option<String>,
     fallback_active: bool,
@@ -148,6 +190,13 @@ impl Monitor {
             last_stale_beep: None,
             consecutive_failures: 0,
             is_first_load: true,
+            dex_failures: 0,
+            ns_fallback: false,
+            last_trend_arrow: "?",
+            last_delta_mgdl: None,
+            eventual_mgdl: 0.0,
+            trend_alert: None,
+            history: Vec::new(),
             active_alarm_path: None,
             fallback_active: false,
             last_fallback_beep: t0,
@@ -188,8 +237,16 @@ impl Monitor {
 
     /// Once-per-second work: stale-signal detection, status texts, repeating fallback beep, error flash.
     pub fn monitor_tick(&mut self) {
+        let before = self.shown();
         self.check_staleness();
         self.update_source_texts();
+
+        // A custom sound whose player gave up (undecodable file, no sound server): use the built-in sound.
+        if self.active_alarm_path.is_some() && !self.fallback_active && !self.alarm_player.is_playing() {
+            crate::log_line("[alarm] custom sound stopped playing; using the built-in sound");
+            self.fallback_active = true;
+            self.beep_fallback();
+        }
 
         // Repeat the built-in alarm sound while an alarm is active (custom sounds loop on their own).
         if self.active_alarm_path.is_some()
@@ -205,7 +262,75 @@ impl Monitor {
         } else {
             self.update_last_updated_text();
         }
-        self.dirty = true;
+        if self.shown() != before {
+            self.dirty = true;
+        }
+    }
+
+    /// Lays out the last `GRAPH_HOURS` of readings; `None` when there is nothing to draw.
+    pub fn graph(&self) -> Option<Graph> {
+        let end = now();
+        let start = end - CDuration::hours(GRAPH_HOURS);
+        let pts: Vec<_> = self.history.iter().filter(|(t, v)| *t >= start && *t <= end + CDuration::minutes(2) && *v > 0.0).collect();
+        if pts.is_empty() || self.is_error_state {
+            return None;
+        }
+        let s = &self.settings;
+        let lo = pts.iter().map(|p| p.1).fold(s.thresh_extreme_low, f64::min).max(20.0) - 5.0;
+        let hi = pts.iter().map(|p| p.1).fold(s.thresh_high + 40.0, f64::max).min(600.0) + 5.0;
+        let fy = |v: f64| (1.0 - (v - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
+        let span = (end - start).num_milliseconds() as f64;
+        let stale = self.is_stale;
+        let points = pts
+            .iter()
+            .map(|(t, v)| GraphPoint {
+                fx: ((*t - start).num_milliseconds() as f64 / span).clamp(0.0, 1.0) as f32,
+                fy: fy(*v),
+                color: if stale {
+                    Rgb::GRAY
+                } else if *v < s.thresh_extreme_low || *v > s.thresh_extreme_high {
+                    Rgb::RED
+                } else if *v < s.thresh_low || *v > s.thresh_high {
+                    Rgb::ORANGE
+                } else {
+                    Rgb::LIME
+                },
+            })
+            .collect();
+        Some(Graph { points, band: (fy(s.thresh_high), fy(s.thresh_low)) })
+    }
+
+    fn shown(&self) -> Shown {
+        (
+            self.glucose_text.clone(),
+            self.glucose_color,
+            self.last_update_text.clone(),
+            self.dex_source_text.clone(),
+            self.ns_source_text.clone(),
+            self.stats_text.clone(),
+            self.banner_wanted,
+        )
+    }
+
+    /// One or two lines for the tray icon's tooltip / title.
+    pub fn tray_tip(&self) -> String {
+        if !(self.dex_configured() || self.ns_configured()) {
+            return "Dexcom / Nightscout Monitor: not configured".into();
+        }
+        if self.is_error_state {
+            return format!("Glucose: ERROR\n{}", self.last_update_text);
+        }
+        if self.glucose_text == "..." {
+            return "Glucose: connecting...".into();
+        }
+        let unit = if self.is_mmol() { "mmol/L" } else { "mg/dL" };
+        let mut tip = format!("{} {unit}   \u{394} {}", self.glucose_text, self.current_delta);
+        if let Some(t) = &self.trend_alert {
+            tip.push_str(&format!("   {t}"));
+        }
+        tip.push('\n');
+        tip.push_str(&self.last_update_text);
+        tip
     }
 
     /// First half of "settings changed": a different account/server must not keep showing the old reading.
@@ -238,6 +363,8 @@ impl Monitor {
     pub fn banner_text(&self) -> String {
         if self.banner_test {
             "\u{26A0} Low Reservoir (test)".into()
+        } else if let Some(t) = &self.trend_alert {
+            format!("\u{26A0} {t}")
         } else if self.reservoir_text.is_empty() {
             "\u{26A0} Low Reservoir".into()
         } else {
@@ -305,6 +432,12 @@ impl Monitor {
         self.glucose_color = Rgb::DARK_GRAY;
         self.current_delta = "--".into();
         self.last_update_text = "Last update: Connecting...".into();
+        self.dex_failures = 0;
+        self.ns_fallback = false;
+        self.last_delta_mgdl = None;
+        self.last_trend_arrow = "?";
+        self.trend_alert = None;
+        self.history.clear();
         self.dirty = true;
     }
 
@@ -312,7 +445,7 @@ impl Monitor {
     fn update_banner_state(&mut self) {
         let low = self.settings.reservoir_warning_enabled
             && self.reservoir_units.is_some_and(|u| u <= self.settings.reservoir_warning_units);
-        let want = self.banner_test || low;
+        let want = self.banner_test || low || self.trend_alert.is_some();
         if want != self.banner_wanted {
             self.banner_wanted = want;
             self.relayout = Some(self.loaded);
@@ -374,7 +507,7 @@ impl Monitor {
             self.apply_nightscout_not_configured();
             return;
         }
-        let need_glucose = !self.dex_configured();
+        let need_glucose = self.ns_wants_glucose();
         let (url, token) = (self.settings.nightscout_url.clone(), self.settings.nightscout_token.clone());
         let (low, high) = (self.settings.thresh_low, self.settings.thresh_high);
         let (svc, busy, tx, wake) = (self.ns.clone(), self.ns_busy.clone(), self.tx.clone(), self.wake.clone());
@@ -391,6 +524,16 @@ impl Monitor {
         });
     }
 
+    /// Nightscout fetches glucose when it is the only source, or as a fallback while Dexcom fails or lags.
+    fn ns_wants_glucose(&self) -> bool {
+        if !self.dex_configured() {
+            return true;
+        }
+        // Not before Dexcom has answered at all: at startup it would only race Dexcom's own first reading.
+        self.dex_failures > 0
+            || self.dex_last_update.is_some_and(|t| minutes_between(now(), t) >= DEX_FALLBACK_AFTER_MINUTES)
+    }
+
     pub fn drain_fetch_results(&mut self) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
@@ -403,9 +546,19 @@ impl Monitor {
     fn apply_dexcom_result(&mut self, r: DexcomData) {
         match r.status {
             DexcomStatus::Ok => {
-                self.consecutive_failures = 0;
-                self.show_reading(r.value as f64, r.trend_arrow, r.delta, r.has_delta, r.timestamp);
-                self.dex_last_update = self.last_glucose_time;
+                self.dex_failures = 0;
+                // While Nightscout stands in, an older Dexcom reading must not replace a newer one.
+                let older = self.ns_fallback
+                    && matches!((r.timestamp, self.last_raw_reading_time), (Some(d), Some(n)) if d < n);
+                if older {
+                    self.dex_last_update = r.timestamp;
+                } else {
+                    self.consecutive_failures = 0;
+                    self.ns_fallback = false;
+                    self.history = r.history;
+                    self.show_reading(r.value as f64, r.trend_arrow, r.delta, r.has_delta, r.timestamp);
+                    self.dex_last_update = self.last_glucose_time;
+                }
             }
             DexcomStatus::NotConfigured => {
                 self.consecutive_failures = 0;
@@ -413,8 +566,18 @@ impl Monitor {
                     self.show_unconfigured();
                 }
             }
-            DexcomStatus::AuthFailed | DexcomStatus::NoData => self.handle_glucose_failure(&r.error_message, true),
-            _ => self.handle_glucose_failure(&r.error_message, false),
+            _ if self.ns_fallback && !self.is_reading_stale() => {
+                // Nightscout is supplying fresh readings: Dexcom's trouble shows only in its source line.
+                self.dex_failures += 1;
+            }
+            DexcomStatus::AuthFailed | DexcomStatus::NoData => {
+                self.dex_failures += 1;
+                self.handle_glucose_failure(&r.error_message, true);
+            }
+            _ => {
+                self.dex_failures += 1;
+                self.handle_glucose_failure(&r.error_message, false);
+            }
         }
         self.finish_update();
     }
@@ -428,12 +591,16 @@ impl Monitor {
         self.insulin_text.clear();
         self.reservoir_units = None;
         self.reservoir_text.clear();
+        self.eventual_mgdl = 0.0;
         self.update_stats_text();
+        self.evaluate_trend_alerts();
         self.update_banner_state();
         self.dirty = true;
     }
 
-    fn apply_nightscout_result(&mut self, data: NightscoutData, is_glucose_source: bool) {
+    fn apply_nightscout_result(&mut self, data: NightscoutData, requested_glucose: bool) {
+        let is_glucose_source = requested_glucose && !self.dex_configured();
+        let fallback = requested_glucose && self.dex_configured();
         if data.ok {
             self.ns_last_success = Some(now());
 
@@ -455,6 +622,7 @@ impl Monitor {
             }
             self.hardware_text = hw.join("   ");
 
+            self.eventual_mgdl = data.eventual_mgdl;
             self.pred_text = if data.eventual_mgdl > 0.0 {
                 if self.is_mmol() {
                     format!("Predicted: {:.1}", data.eventual_mgdl / MG_DL_PER_MMOL)
@@ -471,10 +639,17 @@ impl Monitor {
             if is_glucose_source {
                 if data.has_glucose {
                     self.consecutive_failures = 0;
+                    self.history = data.history;
                     self.show_reading(data.sgv, data.trend_arrow, data.delta, data.has_delta, data.timestamp);
                 } else {
                     self.handle_glucose_failure("No Nightscout glucose data", false);
                 }
+            } else if fallback && data.has_glucose && (self.ns_reading_is_newer(data.timestamp) || self.is_error_state) {
+                // Dexcom is failing or behind: show Nightscout's reading when it is newer than the one shown.
+                self.consecutive_failures = 0;
+                self.ns_fallback = true;
+                self.history = data.history;
+                self.show_reading(data.sgv, data.trend_arrow, data.delta, data.has_delta, data.timestamp);
             }
         } else {
             // Keep recent values for a short while, but never present old or missing data as "0 IOB".
@@ -487,6 +662,7 @@ impl Monitor {
                 self.insulin_text.clear();
                 self.reservoir_units = None;
                 self.reservoir_text.clear();
+                self.eventual_mgdl = 0.0;
                 self.hardware_text = data.error_message.clone();
             }
             if is_glucose_source {
@@ -496,7 +672,17 @@ impl Monitor {
         self.finish_update();
     }
 
+    /// A Nightscout reading with a known time that is newer than the one shown.
+    fn ns_reading_is_newer(&self, ts: Option<DateTime<Local>>) -> bool {
+        match (ts, self.last_raw_reading_time) {
+            (Some(t), Some(shown)) => t > shown,
+            (Some(_), None) => true,
+            _ => false,
+        }
+    }
+
     fn finish_update(&mut self) {
+        self.evaluate_trend_alerts();
         self.update_stats_text();
         self.update_source_texts();
         if !self.is_error_state {
@@ -535,7 +721,7 @@ impl Monitor {
     fn show_reading(
         &mut self,
         value_mgdl: f64,
-        trend_arrow: &str,
+        trend_arrow: &'static str,
         delta_mgdl: f64,
         has_delta: bool,
         timestamp: Option<DateTime<Local>>,
@@ -564,6 +750,8 @@ impl Monitor {
         }
         self.last_raw_reading_time = timestamp;
         self.last_reading_mgdl = value_mgdl;
+        self.last_trend_arrow = trend_arrow;
+        self.last_delta_mgdl = has_delta.then_some(delta_mgdl);
 
         let display = if self.is_mmol() { format!("{:.1}", value_mgdl / MG_DL_PER_MMOL) } else { format!("{:.0}", value_mgdl.round()) };
 
@@ -646,6 +834,41 @@ impl Monitor {
             self.urgent_low_sounding = is_urgent_low;
         } else {
             self.stop_alarm_sound();
+        }
+    }
+
+    /// "Falling fast" and "predicted low" early warnings: a banner plus one warning sound per episode. They only
+    /// apply while the reading is still at or above the low threshold (below it the low alarm takes over).
+    fn evaluate_trend_alerts(&mut self) {
+        let v = self.last_reading_mgdl;
+        let s = &self.settings;
+        let usable = v > 0.0 && !self.is_stale && !self.is_error_state && v >= s.thresh_low;
+        let falling = usable
+            && s.alarm_falling_fast_enabled
+            && (self.last_trend_arrow == "\u{21CA}" || self.last_delta_mgdl.is_some_and(|d| d <= FALLING_FAST_MGDL_PER_5MIN));
+        let predicted = usable && s.alarm_predicted_low_enabled && self.eventual_mgdl > 0.0 && self.eventual_mgdl < s.thresh_low;
+
+        let alert = if falling {
+            Some("Falling fast".to_string())
+        } else if predicted {
+            let p = if self.is_mmol() {
+                format!("{:.1}", self.eventual_mgdl / MG_DL_PER_MMOL)
+            } else {
+                format!("{:.0}", self.eventual_mgdl.round())
+            };
+            Some(format!("Predicted low: {p}"))
+        } else {
+            None
+        };
+
+        let started = alert.is_some() && self.trend_alert.is_none();
+        let snoozed = self.snoozed_until.is_some_and(|u| now() < u);
+        if started && !snoozed && self.active_alarm_path.is_none() {
+            play_system_sound(SystemSound::Exclamation);
+        }
+        if alert != self.trend_alert {
+            self.trend_alert = alert;
+            self.update_banner_state();
         }
     }
 
@@ -750,22 +973,29 @@ impl Monitor {
         let minutes = elapsed.num_minutes();
         let approx = if self.time_estimated { "~" } else { "" };
 
+        let via = if self.ns_fallback { " (via NS)" } else { "" };
         self.last_update_text = if self.is_stale {
             format!("No new reading for {minutes} mins!")
         } else if elapsed.num_seconds() < 60 {
-            format!("Last update: {approx}Less than a minute ago")
+            format!("Last update: {approx}Less than a minute ago{via}")
         } else if minutes == 1 {
-            format!("Last update: {approx}1 min ago")
+            format!("Last update: {approx}1 min ago{via}")
         } else {
-            format!("Last update: {approx}{minutes} mins ago")
+            format!("Last update: {approx}{minutes} mins ago{via}")
         };
     }
 }
 
+/// "+3", "-0.4"; a value that rounds to zero is shown as "+0" / "+0.0", never "-0".
 fn format_signed(v: f64, decimals: usize) -> String {
     let s = format!("{v:.decimals$}");
-    if s.starts_with('-') { s } else { format!("+{s}") }
+    match s.strip_prefix('-') {
+        Some(rest) if rest.chars().all(|c| c == '0' || c == '.') => format!("+{rest}"),
+        Some(_) => s,
+        None => format!("+{s}"),
+    }
 }
+
 
 /// .NET "0.0#"
 fn fmt_iob(v: f64) -> String {
@@ -790,4 +1020,19 @@ fn format_age(t: DateTime<Local>) -> String {
     }
     let hours = minutes / 60;
     if hours >= 24 { format!("{}d ago", hours / 24) } else { format!("{hours}h ago") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_never_negative_zero() {
+        assert_eq!(format_signed(-0.3, 0), "+0");
+        assert_eq!(format_signed(-0.04, 1), "+0.0");
+        assert_eq!(format_signed(-0.6, 0), "-1");
+        assert_eq!(format_signed(2.0, 0), "+2");
+        assert_eq!(fmt_iob(1.5), "1.5");
+        assert_eq!(fmt_cob(12.0), "12");
+    }
 }

@@ -50,17 +50,18 @@ pub fn message_box(owner: Option<windows::Win32::Foundation::HWND>, text: &str, 
     }
 }
 
-/// Appends to `error.log` in the data folder (capped at 512 KB). Never panics.
+/// Appends to `error.log` in the data folder (rotated to `error.log.old` at 512 KB). Never panics.
 pub fn log_line(text: &str) {
     let _ = (|| -> std::io::Result<()> {
         let dir = settings::data_folder();
         std::fs::create_dir_all(&dir)?;
         let path = dir.join("error.log");
         if std::fs::metadata(&path).map(|m| m.len() > 512 * 1024).unwrap_or(false) {
-            let _ = std::fs::remove_file(&path);
+            // Keep the previous log (e.g. what led up to a crash) instead of throwing it away.
+            let _ = std::fs::rename(&path, dir.join("error.log.old"));
         }
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
-        writeln!(f, "[{}] {}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), text)
+        writeln!(f, "[{}] {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), text)
     })();
 }
 

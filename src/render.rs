@@ -6,6 +6,7 @@
 
 use crate::app::{App, COLLAPSED_HEIGHT, EXPANDED_HEIGHT, Rgb};
 use crate::audio::is_linux_or_wine;
+use crate::monitor::{GRAPH_HEIGHT, GRAPH_TOP};
 use crate::gfx::Surface;
 use std::mem::ManuallyDrop;
 use windows_numerics::{Matrix3x2, Vector2};
@@ -364,6 +365,32 @@ impl Renderer {
             let a = a8(190.0 * fade * progress);
             self.text(rt, brush, &app.dex_source_text, &f.small, Rgb(200, 200, 200), a, ux, (135.0 * s).round());
             self.text(rt, brush, &app.ns_source_text, &f.small, Rgb(200, 200, 200), a, ux, (148.0 * s).round());
+            self.draw_graph(app, rt, brush, ux, GRAPH_TOP * s, app.client_w_dip() - 2.0 * ux, GRAPH_HEIGHT * s, fade * progress);
+        }
+    }
+
+    /// Last few hours of readings as dots over the target-range band.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_graph(&self, app: &App, rt: &ID2D1DCRenderTarget, brush: &ID2D1SolidColorBrush, x: f32, y: f32, w: f32, h: f32, alpha: f32) {
+        let f = self.formats.as_ref().unwrap();
+        unsafe {
+            brush.SetColor(&color(Rgb(255, 255, 255), a8(13.0 * alpha)));
+            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rect(x, y, x + w, y + h), radiusX: 4.0, radiusY: 4.0 }, brush);
+        }
+        let Some(g) = app.graph() else {
+            self.text(rt, brush, "No graph data yet", &f.small, Rgb(150, 150, 150), a8(160.0 * alpha), x + 6.0, y + h / 2.0 - 6.0);
+            return;
+        };
+        let r = (h / 22.0).clamp(1.2, 3.0);
+        let pad = r + 1.0;
+        unsafe {
+            brush.SetColor(&color(Rgb(0, 255, 0), a8(20.0 * alpha)));
+            rt.FillRectangle(&rect(x, y + g.band.0 * h, x + w, y + g.band.1 * h), brush);
+            for p in &g.points {
+                let center = Vector2 { X: x + pad + p.fx * (w - 2.0 * pad), Y: y + pad + p.fy * (h - 2.0 * pad) };
+                brush.SetColor(&color(p.color, a8(230.0 * alpha)));
+                rt.FillEllipse(&D2D1_ELLIPSE { point: center, radiusX: r, radiusY: r }, brush);
+            }
         }
     }
 

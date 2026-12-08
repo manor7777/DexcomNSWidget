@@ -29,11 +29,11 @@ This is the Rust rewrite of the original VB.NET *DexcomNightscoutMonitor*. It re
 
 ### Android widget
 
-- Resizable (default 4x2): the text scales to the space, and a short widget drops the name and the IOB/COB rows.
-- Updates every minute with an inexact alarm that never wakes the phone, and only talks to Dexcom/Nightscout when a new reading can exist (every ~5 minutes), so it is easy on the battery.
+- Resizable (default 4x2): the text scales to the space, and a short widget drops the name and the IOB/COB rows. A taller widget also shows pump reservoir, pump battery and sensor age, then time in range and the predicted glucose (from Nightscout).
+- Updates every minute while the screen is on, and only talks to Dexcom/Nightscout when a new reading can exist (every ~5 minutes), so it is easy on the battery.
+- **Alerts** (on by default, needs a widget on the home screen): notifications for urgent low, low, high, urgent high, falling fast and no new reading for 20 minutes, repeated while they last (urgent low every 5 minutes), with a **Snooze 30 min** button. With alerts on, the phone is woken when the next reading is due (about every 5 minutes; Android may delay this in deep sleep). They are best effort and do not replace the official app's alarms.
 - Tap the widget to refresh now (or to set it up the first time). Long-press it to change settings.
 - Passwords and tokens are encrypted with a key held in the Android Keystore.
-- Unlike the desktop apps it has no alarms or sounds; it is a display only.
 - Build: `cd android && gradle assembleRelease` (JDK 17, Android SDK). Without the CI signing key the APK is signed with the debug key.
 
 ### Linux notes
@@ -50,7 +50,9 @@ This is the Rust rewrite of the original VB.NET *DexcomNightscoutMonitor*. It re
 - **Dexcom Share** support, with region selection and the same login flow as the official app.
 - **Nightscout** support, with an optional API secret or token for private sites.
 - Trend arrows and time since the last reading.
-- Time in range (TIR) calculated from the last 24 hours of Nightscout data.
+- A **trend graph** of the last 3 hours in the expanded widget, over the target-range band.
+- When both sources are set up, **Nightscout stands in for Dexcom** while Dexcom fails or lags behind ("via NS" is shown next to the update time).
+- Time in range (TIR) calculated from the last 24 hours of Nightscout data (loaded once, then fetched incrementally; duplicate uploads count once).
 
 ### Optional Nightscout extras
 - Insulin on board (IOB) and carbs on board (COB), from device status with a Pebble endpoint fallback.
@@ -62,6 +64,8 @@ This is the Rust rewrite of the original VB.NET *DexcomNightscoutMonitor*. It re
 - Four alarm levels: **Urgent low**, **Low**, **High**, and **Urgent high**.
 - Each level can be turned on or off, and can use its own WAV or MP3 sound.
 - Looping playback with a **Test** button for every sound.
+- **Early warnings** (each can be switched off): **Falling fast** (double-down arrow or about 3 mg/dL per minute) and **Predicted low** (Nightscout's eventual glucose below the low threshold), shown as a banner with one warning sound.
+- If a custom sound cannot be played, the built-in alarm sound takes over.
 - **Snooze** from the tray menu, with a configurable snooze length.
 - Thresholds are validated so that urgent low < low < high < urgent high.
 
@@ -75,7 +79,7 @@ This is the Rust rewrite of the original VB.NET *DexcomNightscoutMonitor*. It re
 - DWM (acrylic) styling where Windows supports it.
 
 ### System integration
-- System tray icon with a context menu: Refresh Data, Settings, Snooze, Reset Window Position, Exit.
+- System tray icon with a context menu: Refresh Data, Settings, Snooze, Reset Window Position, Exit. Its tooltip shows the current reading.
 - **Start with Windows** (per-user, no admin rights needed).
 - Single-instance guard, so the app cannot run twice.
 - Credentials are stored with Windows DPAPI, tied to your Windows account.

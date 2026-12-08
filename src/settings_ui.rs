@@ -45,6 +45,8 @@ const T_START: usize = 5;
 const T_TOP: usize = 6;
 const T_RGB: usize = 7;
 const T_MAG: usize = 8;
+const T_FALL: usize = 9;
+const T_PRED: usize = 10;
 // text edits (the sound-path edits are tracked in `sound_edit`)
 const E_USER: usize = 0;
 const E_PASS: usize = 1;
@@ -142,7 +144,7 @@ struct Dlg {
     edits: Vec<EditRef>,
     sound_edit: [usize; 4],
     nums: Vec<NumBox>,
-    toggles: [bool; 9],
+    toggles: [bool; 11],
     segs: [usize; 2],
     scale: f64,
 
@@ -213,7 +215,7 @@ pub fn show(owner: Option<HWND>, settings: AppSettings, test_banner: impl Fn(boo
             edits: Vec::new(),
             sound_edit: [0; 4],
             nums: Vec::new(),
-            toggles: [false; 9],
+            toggles: [false; 11],
             segs: [0; 2],
             scale: 1.0,
             raw_mgdl: [0.0; 4],
@@ -466,6 +468,8 @@ impl Dlg {
             s.top_most,
             s.rgb_mode_enabled,
             s.magnifier_enabled,
+            s.alarm_falling_fast_enabled,
+            s.alarm_predicted_low_enabled,
         ];
 
         // --- chrome ---
@@ -559,6 +563,13 @@ impl Dlg {
         self.push(Some(3), (CX + 16.0, 300.0, CW - 32.0, 1.0), Kind::Divider);
         self.row_label(3, CX + 16.0, 300.0, "Preview", "Show the banner on the widget");
         self.push(Some(3), (RX - 130.0, 310.0, 130.0, 32.0), Kind::Button("Test banner", false, Act::TestBanner));
+        self.push(Some(3), (CX, 370.0, CW, 20.0), Kind::Heading("Early warnings"));
+        self.push(Some(3), (CX, 394.0, CW, 104.0), Kind::Card);
+        self.row_label(3, CX + 16.0, 394.0, "Falling fast", "Banner and warning sound at about -3 mg/dL per minute");
+        self.push(Some(3), (RX - 40.0, 410.0, 40.0, 20.0), Kind::Toggle(T_FALL));
+        self.push(Some(3), (CX + 16.0, 446.0, CW - 32.0, 1.0), Kind::Divider);
+        self.row_label(3, CX + 16.0, 446.0, "Predicted low", "Banner and warning sound when Nightscout predicts a low");
+        self.push(Some(3), (RX - 40.0, 462.0, 40.0, 20.0), Kind::Toggle(T_PRED));
 
         self.configure_threshold_boxes();
         self.show_thresholds();
@@ -734,6 +745,8 @@ impl Dlg {
         s.top_most = t[T_TOP];
         s.rgb_mode_enabled = t[T_RGB];
         s.magnifier_enabled = t[T_MAG];
+        s.alarm_falling_fast_enabled = t[T_FALL];
+        s.alarm_predicted_low_enabled = t[T_PRED];
         s.alarm_extreme_low_sound = text_of(self.edits[self.sound_edit[0]].hwnd).trim().to_string();
         s.alarm_low_sound = text_of(self.edits[self.sound_edit[1]].hwnd).trim().to_string();
         s.alarm_high_sound = text_of(self.edits[self.sound_edit[2]].hwnd).trim().to_string();

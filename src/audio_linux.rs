@@ -30,6 +30,11 @@ fn players(path: &str) -> Vec<(&'static str, Vec<String>)> {
     if mp3 { vec![ffplay, mpv, gst, paplay, pwplay] } else { vec![paplay, pwplay, ffplay, mpv, gst] }
 }
 
+/// Whether an executable of this name is on `$PATH`.
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+}
+
 fn spawn(cmd: &(&'static str, Vec<String>)) -> Option<Child> {
     Command::new(cmd.0).args(&cmd.1).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
 }
@@ -76,26 +81,44 @@ impl AlarmPlayer {
         self.open && !self.finished.load(Ordering::SeqCst)
     }
 
-    /// Starts looping playback. Returns false (and plays nothing) if the file is missing or no installed player
-    /// can play it, so the caller can fall back to a system sound.
+    /// Starts looping playback. Returns false (and plays nothing) if the file is missing or none of the players
+    /// is installed, so the caller can fall back to a system sound. Probing which player can actually decode the
+    /// file happens on the playback thread (it can take a moment); if none can, `is_playing` turns false.
     pub fn play(&mut self, path: &str) -> bool {
         self.stop();
         if path.trim().is_empty() || !Path::new(path).is_file() {
             return false;
         }
-        let cands = players(path);
-        let Some((mut idx, first)) = spawn_working(&cands, 0) else { return false };
+        let cands: Vec<_> = players(path).into_iter().filter(|c| on_path(c.0)).collect();
+        if cands.is_empty() {
+            return false;
+        }
 
         // Fresh flags per playback, so a lingering old thread can never be revived by a new start.
         let stop = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
-        let child_slot = Arc::new(Mutex::new(Some(first)));
+        let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
         self.stop = stop.clone();
         self.finished = finished.clone();
         self.child = child_slot.clone();
         self.open = true;
 
         std::thread::spawn(move || {
+            let Some((mut idx, first)) = spawn_working(&cands, 0) else {
+                finished.store(true, Ordering::SeqCst);
+                return;
+            };
+            {
+                let mut g = child_slot.lock().unwrap_or_else(|e| e.into_inner());
+                if stop.load(Ordering::SeqCst) {
+                    let mut c = first;
+                    let _ = c.kill();
+                    let _ = c.wait();
+                    finished.store(true, Ordering::SeqCst);
+                    return;
+                }
+                *g = Some(first);
+            }
             let mut fast_failures = 0;
             loop {
                 let started = Instant::now();

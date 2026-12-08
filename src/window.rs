@@ -146,6 +146,19 @@ pub fn tray_add(hwnd: HWND) {
     }
 }
 
+/// Shows the current reading in the tray icon's tooltip (at most 127 characters).
+pub fn tray_set_tip(hwnd: HWND, tip: &str) {
+    let mut nid = tray_data(hwnd);
+    nid.uFlags = NIF_TIP;
+    nid.szTip = [0; 128];
+    for (i, c) in tip.encode_utf16().take(127).enumerate() {
+        nid.szTip[i] = c;
+    }
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+}
+
 pub fn tray_balloon(hwnd: HWND, title: &str, text: &str) {
     let mut nid = tray_data(hwnd);
     nid.uFlags = NIF_INFO;

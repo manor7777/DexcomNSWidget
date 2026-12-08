@@ -22,7 +22,8 @@ use std::time::{Duration, Instant};
 pub const BANNER_HEIGHT: f32 = 20.0;
 pub const BASE_WIDTH: f32 = 205.0;
 pub const COLLAPSED_HEIGHT: f32 = 96.0;
-pub const EXPANDED_HEIGHT: f32 = 168.0;
+/// Room for the details, the source lines and the trend graph below them.
+pub const EXPANDED_HEIGHT: f32 = crate::monitor::GRAPH_TOP + crate::monitor::GRAPH_HEIGHT + 8.0;
 const ANIM_DURATION_MS: f64 = 320.0;
 const FADE_DURATION_MS: f64 = 1000.0;
 const APP_ID: &str = "io.github.manor7777.DexNSViewer";
@@ -683,6 +684,7 @@ impl UiApp {
             rgb: self.settings.rgb_mode_enabled,
             magnifier: self.settings.magnifier_enabled,
             snooze: self.mon.snooze_menu_text(),
+            tip: self.mon.tray_tip(),
         };
         if self.tray_state.as_ref() == Some(&state) {
             return;
@@ -713,6 +715,14 @@ fn screenshot(path: &str, expanded: bool) {
     m.last_update_text = "Last update: 2 mins ago".into();
     m.dex_source_text = "Dexcom: 2 mins ago".into();
     m.ns_source_text = "Nightscout: <1 min ago".into();
+    // A gentle rise into the high range over the last three hours, for the trend graph.
+    let now = chrono::Local::now();
+    m.history = (0..36)
+        .map(|i| {
+            let t = now - chrono::Duration::minutes(5 * (35 - i));
+            (t, 120.0 + 100.0 * ((i as f64) / 35.0).powf(1.6) + 8.0 * ((i as f64) * 0.7).sin())
+        })
+        .collect();
     let h = if expanded { EXPANDED_HEIGHT } else { COLLAPSED_HEIGHT };
     let v = View {
         w: BASE_WIDTH,

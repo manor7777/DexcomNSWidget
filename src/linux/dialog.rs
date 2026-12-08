@@ -304,6 +304,12 @@ pub fn show(parent: Option<&gtk::Window>, settings: AppSettings, test_banner: im
     row(&g, 0, "Show warning banner", "Red banner when the pump reservoir runs low", &sw_res);
     row(&g, 1, "Warn at or below", "Units of insulin remaining", &sp_res);
     row(&g, 2, "Preview", "Show the banner on the widget", &b_test);
+    p.heading("Early warnings");
+    let g = p.grid();
+    let sw_fall = switch(s.alarm_falling_fast_enabled);
+    let sw_pred = switch(s.alarm_predicted_low_enabled);
+    row(&g, 0, "Falling fast", "Banner and a warning sound when glucose drops about 3 mg/dL per minute", &sw_fall);
+    row(&g, 1, "Predicted low", "Banner and a warning sound when Nightscout predicts a low", &sw_pred);
     nb.append_page(&p.root, Some(&gtk::Label::new(Some("System"))));
 
     dlg.show_all();
@@ -353,6 +359,8 @@ pub fn show(parent: Option<&gtk::Window>, settings: AppSettings, test_banner: im
         out.alarm_high_enabled = sw_alarm[2].is_active();
         out.alarm_extreme_high_enabled = sw_alarm[3].is_active();
         out.reservoir_warning_enabled = sw_res.is_active();
+        out.alarm_falling_fast_enabled = sw_fall.is_active();
+        out.alarm_predicted_low_enabled = sw_pred.is_active();
         out.reservoir_warning_units = sp_res.value().clamp(settings::MIN_RESERVOIR_WARNING_UNITS, settings::MAX_RESERVOIR_WARNING_UNITS);
         out.top_most = sw_top.is_active();
         out.rgb_mode_enabled = sw_rgb.is_active();

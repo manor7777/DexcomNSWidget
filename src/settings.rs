@@ -61,6 +61,11 @@ pub struct AppSettings {
     pub reservoir_warning_enabled: bool,
     pub reservoir_warning_units: f64,
 
+    /// Early warning when the glucose falls fast (double-down arrow or about 3 mg/dL per minute).
+    pub alarm_falling_fast_enabled: bool,
+    /// Early warning when Nightscout's predicted (eventual) glucose is below the low threshold.
+    pub alarm_predicted_low_enabled: bool,
+
     #[serde(skip)]
     pub dexcom_password: String,
     #[serde(skip)]
@@ -109,6 +114,8 @@ impl Default for AppSettings {
             alarm_extreme_high_sound: String::new(),
             reservoir_warning_enabled: true,
             reservoir_warning_units: DEFAULT_RESERVOIR_WARNING_UNITS,
+            alarm_falling_fast_enabled: true,
+            alarm_predicted_low_enabled: true,
             dexcom_password: String::new(),
             nightscout_token: String::new(),
             dexcom_password_unreadable: false,
